@@ -29,6 +29,12 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev patchelf
+      - run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
+      - if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: changelog
+          path: release-notes.md
       - run: npm ci && npm test
       - run: npm run tauri:build -- --config '{"bundle":{"createUpdaterArtifacts":true}}'
         env:
@@ -69,5 +75,5 @@ jobs:
               }
           Path("latest.json").write_text(json.dumps({"version": tag[1:], "platforms": platforms}))
           PY
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "MicMash $GITHUB_REF_NAME" --generate-notes bundles/*/*.AppImage* latest.json
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "MicMash $GITHUB_REF_NAME" --notes-file bundles/changelog/release-notes.md bundles/*/*.AppImage* latest.json
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
