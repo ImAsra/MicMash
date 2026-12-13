@@ -10,18 +10,18 @@ A soundboard for Discord, games, and other PipeWire voice apps. Built with Rust,
 
 ## Download the Linux AppImage
 
-Download the amd64 AppImage from the [latest MicMash release](https://github.com/ImAsra/MicMash/releases/latest) for an x86-64 Linux system. In your file manager, enable **Allow executing file as program**, then double-click the AppImage. From a terminal in your download folder, you can also run:
+Download the AppImage matching your architecture (amd64 or arm64) from the [latest MicMash release](https://github.com/ImAsra/MicMash/releases/latest) for Linux. In your file manager, enable **Allow executing file as program**, then double-click the AppImage. From a terminal in your download folder, you can also run:
 
 ~~~sh
-chmod +x MicMash_0.3.0_amd64.AppImage
-./MicMash_0.3.0_amd64.AppImage
+chmod +x MicMash_0.4.0_amd64.AppImage
+./MicMash_0.4.0_amd64.AppImage
 ~~~
 
-Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. To update manually, quit MicMash and launch the new AppImage. If you use start at login and changed the AppImage path, turn start at login off and back on in the new version.
+Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. Starting with 0.4.0, the AppImage checks GitHub Releases on launch and installs signed updates in place. Quit and reopen to run the new version. Keep the file in a writable folder. Builds through 0.3.0 need one manual upgrade. The update feed becomes available to users when the repository is public.
 
 ## Build and install from source on Linux
 
-You need a Rust toolchain, Node.js 22.18 or newer, npm, GTK 3 and WebKitGTK 4.1 development libraries, and an AppIndicator-compatible tray library. For audio, install PipeWire with its PulseAudio compatibility server, `pactl`, `paplay`, and FFmpeg. Optional mic noise cleanup requires the [RNNoise LADSPA plugin](https://github.com/werman/noise-suppression-for-voice) and PipeWire filter-chain support. The compressor, gate, de-esser, and limiter also require the LSP LV2 plugins and PipeWire LV2 filter-graph support. Arch packages include `base-devel`, `webkit2gtk-4.1`, `libappindicator`, `libpulse`, `pipewire-pulse`, `ffmpeg`, `lsp-plugins-lv2`, and, for noise cleanup, `noise-suppression-for-voice`.
+You need a Rust toolchain, Node.js 22.18 or newer, npm, GTK 3 and WebKitGTK 4.1 development libraries, and an AppIndicator-compatible tray library. For audio, install PipeWire with its PulseAudio compatibility server, `pactl`, `paplay`, and FFmpeg. Mic noise cleanup requires the [RNNoise LADSPA plugin](https://github.com/werman/noise-suppression-for-voice) and PipeWire filter-chain support. The compressor, gate, de-esser, and limiter also require the LSP LV2 plugins and PipeWire LV2 filter-graph support. Arch packages include `base-devel`, `webkit2gtk-4.1`, `libappindicator`, `libpulse`, `pipewire-pulse`, `ffmpeg`, `lsp-plugins-lv2`, and `noise-suppression-for-voice`.
 
 ```sh
 bash install.sh
@@ -32,6 +32,10 @@ This builds the app with npm and Cargo and adds an application-menu entry for yo
 ## Build an AppImage
 
 Run `npm ci` and `npm run tauri:build` on Linux. The AppImage is written to `src-tauri/target/release/bundle/appimage/`. It requires the host audio stack and FFmpeg listed above.
+
+## Publishing signed AppImages
+
+Set the same version in package.json, the npm lockfile, Cargo.toml, Cargo.lock, and tauri.conf.json. Push the matching v-prefixed tag. GitHub Actions builds on native x86-64 and ARM64 Ubuntu runners, signs each AppImage with the repository secret TAURI_SIGNING_PRIVATE_KEY, and publishes both files and latest.json together. Back up the signing key privately so future releases can update existing installations.
 
 ## Use
 
@@ -66,7 +70,7 @@ npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-On Linux with a live PipeWire session and the optional plugins installed, run `cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored --test-threads=1` to validate the full mic graph and measure output-gain changes against isolated test devices. The live sharing test checks that a selected app keeps playing locally, feeds the mix, and disconnects when sharing stops. Unit tests cover the share-volume gain curve and mic slider mappings.
+On Linux with a live PipeWire session and the required plugins installed, run `cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored --test-threads=1` to validate the full mic graph and measure output-gain changes against isolated test devices. The live sharing test checks that a selected app keeps playing locally, feeds the mix, and disconnects when sharing stops. Unit tests cover the share-volume gain curve and mic slider mappings.
 
 The npm tests cover filtering and shortcut labels. Rust tests verify that private preview never targets the voice-chat mixer and that monitoring a sent clip is optional.
 

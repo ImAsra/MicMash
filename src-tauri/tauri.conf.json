@@ -1,6 +1,6 @@
 {
   "productName": "MicMash",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "org.linuxsoundboard.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -32,5 +32,13 @@
     "targets": [
       "appimage"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI1Q0E0QUQ1QTg2MTMyNzIKUldSeU1tR28xVXJLdFdySEZQTlIwMFl1QWVkdTcrdXlvMzBrSGI2YjdxRjRlcVkzWFl0ZlJ1ZEwK",
+      "endpoints": [
+        "https://github.com/ImAsra/MicMash/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

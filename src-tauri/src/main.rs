@@ -449,7 +449,7 @@ fn connect_shortcuts(app: AppHandle, state: State<'_, Shared>) -> Result<(), Str
     {
         use std::{
             io::{BufRead, BufReader, Write},
-            process::{Command, Stdio},
+            process::Stdio,
         };
         let mut engine = state.lock().unwrap();
         if let Some(mut old) = engine.shortcut_session.take() {
@@ -458,7 +458,7 @@ fn connect_shortcuts(app: AppHandle, state: State<'_, Shared>) -> Result<(), Str
         if engine.settings.shortcuts.is_empty() {
             return Ok(());
         }
-        let mut child = Command::new("python3")
+        let mut child = dependencies::host_python()
             .args(["-u", "-c", include_str!("shortcut_portal.py")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -729,6 +729,29 @@ fn toggle_window(app: &AppHandle) {
     }
 }
 
+#[tauri::command]
+async fn auto_update(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    if !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_none() {
+        return Ok(None);
+    }
+    let updater = app
+        .updater_builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
+        let version = update.version.clone();
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
+        log::info!("Installed signed update {version}");
+        return Ok(Some(version));
+    }
+    Ok(None)
+}
+
 fn main() {
     #[cfg(windows)]
     {
@@ -754,6 +777,7 @@ fn main() {
     let background_exit = Arc::clone(&exiting);
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let folder = app.path().app_config_dir()?;
@@ -919,6 +943,7 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            auto_update,
             dependencies::check_dependencies,
             diagnostics::frontend_log,
             diagnostics::open_debug_log,

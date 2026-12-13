@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-export type DependencyReport = { system: string; missing: string[]; optional: string[]; command: string | null }
+export type DependencyReport = { system: string; missing: string[]; command: string | null }
 
 export function DependencyDialog({ report, close, recheck }: {
   report: DependencyReport; close: () => void; recheck: () => Promise<void>
@@ -38,8 +38,6 @@ export function DependencyDialog({ report, close, recheck }: {
         <button className="secondary" onClick={() => void copy()}>Copy command</button>
       </> : <p>Use your system’s package manager to install the missing tools.</p>}
     </> : <p>All required runtime tools are installed.</p>}
-    {report.optional.length > 0 && <details><summary>Optional features with missing dependencies</summary>
-      <ul>{report.optional.map(item => <li key={item}>{item}</li>)}</ul></details>}
     {message && <p role="status">{message}</p>}
     <div className="dialog-actions"><button className="secondary" disabled={checking} onClick={() => void retry()}>{checking ? 'Checking…' : 'Check again'}</button>
       <button className="primary" onClick={close}>Continue</button></div>

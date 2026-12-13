@@ -80,6 +80,13 @@ try {
   }
   await command('browsingContext.setViewport', { context, viewport: { width: 1060, height: 700 } })
   await evaluate('[...document.querySelectorAll("nav button")].find(b => b.textContent === "Signal").click()')
+  assert.match(await evaluate('document.querySelector(".release-status").textContent'), /^v\d+\.\d+\.\d+/)
+  const bypassButton = 'document.querySelector(".signal-card button[aria-pressed]")'
+  const previous = await evaluate(bypassButton + '.getAttribute("aria-pressed")')
+  await evaluate(bypassButton + '.click()')
+  assert.notEqual(await evaluate(bypassButton + '.getAttribute("aria-pressed")'), previous)
+  await evaluate(bypassButton + '.click()')
+  assert.equal(await evaluate(bypassButton + '.getAttribute("aria-pressed")'), previous)
   assert.equal(await evaluate('document.querySelector(".signal-card input").value'), '48000')
   await evaluate(`(() => {const e=document.querySelector(".signal-card input"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"96000"); e.dispatchEvent(new Event("input",{bubbles:true}))})()`)
   await evaluate('document.querySelector(".signal-card .primary").click()')

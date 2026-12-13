@@ -4,16 +4,13 @@ use serde::Serialize;
 pub struct Report {
     system: String,
     missing: Vec<String>,
-    optional: Vec<String>,
     command: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::Report;
-    use std::{
-        collections::BTreeSet, env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command,
-    };
+    use std::{collections::BTreeSet, env, fs, os::unix::fs::PermissionsExt, path::Path};
 
     #[derive(Clone, Copy)]
     enum Family {
@@ -28,6 +25,26 @@ mod linux {
     }
 
     const REQUIRED: &[Requirement] = &[
+        Requirement {
+            tools: &["LSP LV2 effects"],
+            packages: ["lsp-plugins-lv2", "lsp-plugins-lv2", "lsp-plugins-lv2"],
+        },
+        Requirement {
+            tools: &["RNNoise LADSPA"],
+            packages: [
+                "noise-suppression-for-voice",
+                "noise-suppression-for-voice",
+                "ladspa-realtime-noise-suppression-plugin",
+            ],
+        },
+        Requirement {
+            tools: &["Shortcut runtime"],
+            packages: [
+                "python3 python3-dbus python3-gi libxkbcommon0",
+                "python python-dbus python-gobject libxkbcommon",
+                "python3 python3-dbus python3-gobject libxkbcommon",
+            ],
+        },
         Requirement {
             tools: &["ffmpeg"],
             packages: ["ffmpeg", "ffmpeg", "ffmpeg-free"],
@@ -147,25 +164,20 @@ mod linux {
         let release = fs::read_to_string("/etc/os-release")
             .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
             .unwrap_or_default();
-        let mut report = inspect(
-            &release,
-            Path::new("/run/ostree-booted").exists(),
-            executable,
-        );
-        if !plugin("LV2_PATH", "lv2", "lsp-plugins.lv2/manifest.ttl") {
-            report
-                .optional
-                .push("Advanced mic effects: LSP LV2 plugins".into());
+        inspect(&release, Path::new("/run/ostree-booted").exists(), |tool| {
+            match tool {
+            "LSP LV2 effects" => plugin("LV2_PATH", "lv2", "lsp-plugins.lv2/manifest.ttl"),
+            "RNNoise LADSPA" => plugin("LADSPA_PATH", "ladspa", "librnnoise_ladspa.so"),
+            "Shortcut runtime" => {
+                match super::host_python().args(["-c", "import dbus, gi, ctypes; from gi.repository import GLib; ctypes.CDLL('libxkbcommon.so.0')"]).output() {
+                    Ok(out) if out.status.success() => true,
+                    Ok(out) => { log::warn!("Shortcut runtime probe: {}", String::from_utf8_lossy(&out.stderr)); false }
+                    Err(e) => { log::warn!("Shortcut runtime probe: {e}"); false }
+                }
+            },
+            other => executable(other)
         }
-        if !plugin("LADSPA_PATH", "ladspa", "librnnoise_ladspa.so") {
-            report
-                .optional
-                .push("Mic noise cleanup: RNNoise LADSPA plugin".into());
-        }
-        if !Command::new("python3").args(["-c", "import dbus, gi, ctypes; from gi.repository import GLib; ctypes.CDLL('libxkbcommon.so.0')"]).output().is_ok_and(|r| r.status.success()) {
-            report.optional.push("Desktop-wide shortcuts: Python 3, dbus-python, PyGObject and libxkbcommon".into());
-        }
-        report
+        })
     }
 
     #[cfg(test)]
@@ -195,6 +207,24 @@ mod linux {
             );
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn host_python() -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/python3");
+    if std::env::var_os("APPDIR").is_some() {
+        for name in [
+            "LD_LIBRARY_PATH",
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "GI_TYPELIB_PATH",
+            "GIO_MODULE_DIR",
+            "GSETTINGS_SCHEMA_DIR",
+        ] {
+            command.env_remove(name);
+        }
+    }
+    command
 }
 
 #[tauri::command]

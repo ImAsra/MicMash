@@ -223,3 +223,6 @@ dialog:has(#dependency-title) details { margin-top: 16px; }
 .signal-card strong { color:var(--red); }
 
 .signal-card form { flex-wrap:wrap; }
+
+.release-status { color:var(--muted); font-size:11px; }
+.release-status span { display:block; white-space:normal; max-width:19em; }

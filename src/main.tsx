@@ -1,3 +1,4 @@
+import { ReleaseStatus } from './release-status'
 import { Signal } from './signal'
 import { DependencyDialog, type DependencyReport } from './dependencies'
 import { ArtworkEditor, Picture, readArtwork, writeArtwork, type Art } from './artwork'
@@ -442,7 +443,7 @@ function App() {
 
   return <div className="shell">
     <header className="appbar">
-      <div className="brand"><img className="brand-icon" src="/soundboard.svg" alt="" /><span>MicMash</span></div>
+      <div className="brand"><img className="brand-icon" src="/soundboard.svg" alt="" /><span>MicMash</span><ReleaseStatus /></div>
       <nav className="app-nav" aria-label="MicMash pages">
         <button aria-current={tab === 'library' ? 'page' : undefined} onClick={() => setTab('library')}>Library</button>
         {data.platform !== 'windows' && <button aria-current={tab === 'microphone' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('microphone') }}>Microphone</button>}
@@ -459,7 +460,7 @@ function App() {
       {data.platform === 'linux' && <div hidden={tab !== 'sharing'}><AudioShare /></div>}
       {tab === 'signal' ? <Signal rate={data.settings.outputRate} quality={data.settings.resampleQuality} route={data.route} dry={data.settings.effects.bypass && data.settings.effects.gain === 0} demo={demo}
         applyRate={(outputRate,resampleQuality) => save({...data.settings, outputRate, resampleQuality})}
-        applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:true,gain:0}})} /> : tab === 'sharing' ? null : tab === 'microphone' ? <Microphone value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /> : <>
+        applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:!(data.settings.effects.bypass && data.settings.effects.gain === 0),gain:0}})} /> : tab === 'sharing' ? null : tab === 'microphone' ? <Microphone value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /> : <>
       <div className="library-heading">
         <div><h1>Sound library</h1><p>{folder ? `${folder} · ${data.clips.length} clips` : 'Choose a folder to load your clips.'}</p></div>
         <div className="library-actions">
