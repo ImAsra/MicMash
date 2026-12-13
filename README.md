@@ -35,7 +35,7 @@ Run `npm ci` and `npm run tauri:build` on Linux. The AppImage is written to `src
 
 ## Publishing signed AppImages
 
-Set the same version in package.json, the npm lockfile, Cargo.toml, Cargo.lock, and tauri.conf.json. Push the matching v-prefixed tag. GitHub Actions builds on native x86-64 and ARM64 Ubuntu runners, signs each AppImage with the repository secret TAURI_SIGNING_PRIVATE_KEY, and publishes both files and latest.json together. Back up the signing key privately so future releases can update existing installations.
+Add the new release notes to src/changelog.ts and keep at least the two preceding releases. Set the same version in package.json, the npm lockfile, Cargo.toml, Cargo.lock, and tauri.conf.json. Push the matching v-prefixed tag. GitHub Actions builds on native x86-64 and ARM64 Ubuntu runners, signs each AppImage with the repository secret TAURI_SIGNING_PRIVATE_KEY, and publishes both files and latest.json together. Back up the signing key privately so future releases can update existing installations.
 
 ## Use
 
