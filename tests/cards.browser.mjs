@@ -179,6 +179,8 @@ try {
   const micShot = await command('browsingContext.captureScreenshot', { context })
   await writeFile('docs/microphone.png', Buffer.from(micShot.data, 'base64'))
   await evaluate('[...document.querySelectorAll(".appbar button")].find(button => button.textContent === "Settings").click()')
+  await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Check for updates").click()')
+  assert.ok(await evaluate('document.querySelector("dialog").textContent.includes("In-app updates require the Linux AppImage.")'))
   await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Discord setup guide").click()')
   assert.equal(await evaluate('document.querySelector("#discord-guide-title").textContent'), 'Set up Discord')
   await evaluate('document.querySelector("[aria-labelledby=discord-guide-title] .icon-button").click()')
@@ -206,6 +208,7 @@ try {
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       invoke: async command => {
+        if (command === 'auto_update') return { status: 'current' }
         if (command === 'check_dependencies') return {
           system: 'Ubuntu', optional: [], missing: window.testToolsInstalled ? [] : ['ffmpeg'],
           command: window.testToolsInstalled ? null : 'sudo apt install ffmpeg'

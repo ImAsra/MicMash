@@ -1,17 +1,50 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { invoke } from './debug'
 import metadata from '../package.json'
 
-let check: Promise<string | null> | undefined
-
+type Result = { status: 'current' | 'unsupported' } | { status: 'installed'; version: string }
+type State = Result | { status: 'idle' | 'checking' } | { status: 'failed'; error: string }
+let state: State = { status: 'idle' }
+const listeners = new Set<() => void>()
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+function publish(next: State) {
+  state = next
+  listeners.forEach(listener => listener())
+}
+async function check() {
+  if (state.status === 'checking' || state.status === 'installed') return
+  publish({ status: 'checking' })
+  try {
+    publish('__TAURI_INTERNALS__' in window ? await invoke<Result>('auto_update') : { status: 'unsupported' })
+  } catch (error) {
+    publish({ status: 'failed', error: String(error) })
+  }
+}
+function message(result: State) {
+  switch (result.status) {
+    case 'current': return `MicMash v${metadata.version} is up to date.`
+    case 'installed': return `v${result.version} installed. Quit and reopen to use it.`
+    case 'failed': return `Update check failed. ${result.error}`
+    case 'unsupported': return 'In-app updates require the Linux AppImage.'
+    case 'checking': return 'Checking for updates…'
+    default: return ''
+  }
+}
+export function UpdateSettings() {
+  const result = useSyncExternalStore(subscribe, () => state)
+  return <fieldset className="settings-group"><legend>Updates</legend>
+    <button type="button" className="secondary" disabled={result.status === 'checking' || result.status === 'installed'} onClick={() => void check()}>Check for updates</button>
+    <span role="status">{message(result)}</span>
+  </fieldset>
+}
 export function ReleaseStatus() {
-  const [message, setMessage] = useState('')
+  const result = useSyncExternalStore(subscribe, () => state)
   useEffect(() => {
-    if (!('__TAURI_INTERNALS__' in window)) return
-    check ??= invoke<string | null>('auto_update')
-    void check.then(version => {
-      if (version) setMessage(`v${version} installed. Quit and reopen to use it.`)
-    }).catch(() => setMessage('Update check failed. MicMash will retry next launch.'))
+    if (state.status === 'idle' && '__TAURI_INTERNALS__' in window) void check()
   }, [])
-  return <small className="release-status" title={message || 'Installed version'}>v{metadata.version}{message && <span role="status">{message}</span>}</small>
+  return <small className="release-status" title={message(result) || 'Installed version'}>v{metadata.version}
+    {result.status === 'installed' && <span role="status">{message(result)}</span>}</small>
 }
