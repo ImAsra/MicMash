@@ -1,4 +1,4 @@
-import { ReleaseStatus, UpdateSettings } from './release-status'
+import { ReleaseStatus, UpdateSettings, automaticUpdatesEnabled, saveAutomaticUpdates } from './release-status'
 import { Signal } from './signal'
 import { DependencyDialog, type DependencyReport } from './dependencies'
 import { ArtworkEditor, Picture, readArtwork, writeArtwork, type Art } from './artwork'
@@ -66,6 +66,7 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
   clips: Clip[]; value: Settings; close: () => void; save: (settings: Settings) => Promise<void>; theme: Theme; setTheme: (theme: Theme) => void; windows: boolean; openGuide: () => void; checkDeps: () => Promise<void>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const [automatic, setAutomatic] = useState(automaticUpdatesEnabled)
   const [form, setForm] = useState(value)
   const [devices, setDevices] = useState<Devices>({ inputs: [], outputs: [] })
   const [error, setError] = useState('')
@@ -86,7 +87,7 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
     event.preventDefault()
     setSaving(true)
     setError('')
-    try { await save(form); close() }
+    try { await save(form); saveAutomaticUpdates(automatic); close() }
     catch (error) { setError(String(error)); setSaving(false) }
   }
   function options(entries: Device[], current: string) {
@@ -143,7 +144,7 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
         </select>
         <label className="check"><input type="checkbox" checked={form.closeToTray} onChange={event => update('closeToTray', event.target.checked)} />Close button hides to tray</label>
       </fieldset>
-      {!windows && <UpdateSettings />}
+      {!windows && <UpdateSettings automatic={automatic} onChange={setAutomatic} />}
       <fieldset className="settings-group"><legend>Diagnostics</legend>
         {!windows && <button type="button" className="secondary" onClick={() => void checkDeps().catch(error => setError(String(error)))}>Check dependencies</button>}
         <button type="button" className="secondary" onClick={() => void invoke('open_debug_log').catch(e => setError(String(e)))}>Open debug log</button>

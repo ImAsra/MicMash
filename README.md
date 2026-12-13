@@ -17,7 +17,7 @@ chmod +x MicMash_0.4.2_amd64.AppImage
 ./MicMash_0.4.2_amd64.AppImage
 ~~~
 
-Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. Starting with 0.4.1, the AppImage checks GitHub Releases on launch and installs signed updates in place. Quit and reopen to run the new version. For a manual check, open Settings and choose **Check for updates**. Keep the file in a writable folder. Builds through 0.3.0 need one manual upgrade. The update feed becomes available to users when the repository is public.
+Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. Automatic updates are off by default. In **Settings → Updates**, choose **Check for updates** to check and install a signed update manually, or enable **Automatically install updates on startup** and save your settings. Quit and reopen to run the updated version. Keep the file in a writable folder. Builds through 0.3.0 need one manual upgrade. The update feed becomes available to users when the repository is public.
 
 ## Build and install from source on Linux
 
