@@ -34,9 +34,17 @@ function message(result: State) {
     default: return ''
   }
 }
-export function UpdateSettings() {
+const preferenceKey = 'micmash-automatic-updates'
+export function automaticUpdatesEnabled() {
+  return localStorage.getItem(preferenceKey) === 'true'
+}
+export function saveAutomaticUpdates(enabled: boolean) {
+  localStorage.setItem(preferenceKey, String(enabled))
+}
+export function UpdateSettings({ automatic, onChange }: { automatic: boolean; onChange: (enabled: boolean) => void }) {
   const result = useSyncExternalStore(subscribe, () => state)
   return <fieldset className="settings-group"><legend>Updates</legend>
+    <label className="check"><input id="automatic-updates" type="checkbox" checked={automatic} onChange={event => onChange(event.target.checked)} />Automatically install updates on startup</label>
     <button type="button" className="secondary" disabled={result.status === 'checking' || result.status === 'installed'} onClick={() => void check()}>Check for updates</button>
     <span role="status">{message(result)}</span>
     <details className="release-notes"><summary>View changelog</summary>
@@ -50,7 +58,7 @@ export function UpdateSettings() {
 export function ReleaseStatus() {
   const result = useSyncExternalStore(subscribe, () => state)
   useEffect(() => {
-    if (state.status === 'idle' && '__TAURI_INTERNALS__' in window) void check()
+    if (automaticUpdatesEnabled() && state.status === 'idle' && '__TAURI_INTERNALS__' in window) void check()
   }, [])
   return <small className="release-status" title={message(result) || 'Installed version'}>v{metadata.version}
     {result.status === 'installed' && <span role="status">{message(result)}</span>}</small>

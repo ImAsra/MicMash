@@ -179,6 +179,8 @@ try {
   const micShot = await command('browsingContext.captureScreenshot', { context })
   await writeFile('docs/microphone.png', Buffer.from(micShot.data, 'base64'))
   await evaluate('[...document.querySelectorAll(".appbar button")].find(button => button.textContent === "Settings").click()')
+  assert.equal(await evaluate('document.querySelector("#automatic-updates").checked'), false)
+  await evaluate('document.querySelector("#automatic-updates").click()')
   await evaluate('document.querySelector(".release-notes summary").click()')
   assert.equal(await evaluate('document.querySelector(".release-notes[open] h3").textContent'), await evaluate('document.querySelector(".release-status").textContent.trim()'))
   await evaluate('document.querySelector(".release-notes summary").click()')
@@ -195,6 +197,7 @@ try {
   await evaluate('document.querySelector(".settings-button").click()')
   assert.equal(await evaluate('document.querySelector("#join-clip").value'), '/demo/Bonk.wav')
   assert.equal(await evaluate('document.querySelector("#startup-window").value'), 'window')
+  assert.equal(await evaluate('document.querySelector("#automatic-updates").checked'), true)
   assert.equal(await evaluate('document.querySelector("#theme").options.length'), 10)
   assert.equal(await evaluate('[...document.querySelectorAll("button")].filter(button => button.getAttribute("aria-label") === "Hide to tray").length'), 0)
   assert.equal(await evaluate('[...document.querySelectorAll("dialog label")].find(label => label.textContent.includes("Close button hides to tray")).querySelector("input").checked'), true)
@@ -211,7 +214,7 @@ try {
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       invoke: async command => {
-        if (command === 'auto_update') return { status: 'current' }
+        if (command === 'auto_update') { window.updateChecks = (window.updateChecks || 0) + 1; return { status: 'current' } }
         if (command === 'check_dependencies') return {
           system: 'Ubuntu', optional: [], missing: window.testToolsInstalled ? [] : ['ffmpeg'],
           command: window.testToolsInstalled ? null : 'sudo apt install ffmpeg'
@@ -230,6 +233,13 @@ try {
   await evaluate('window.testToolsInstalled = true; [...document.querySelectorAll("dialog button")].find(b => b.textContent === "Check again").click()')
   for (let i=0; i<50 && await evaluate('!!document.querySelector("#install-command")'); i++) await delay(50)
   assert.ok(await evaluate('document.querySelector("dialog[open]").textContent.includes("All required runtime tools are installed.")'))
+  assert.equal(await evaluate('window.updateChecks'), 1)
+  for (const preference of ['false', null]) {
+    await evaluate(preference === null ? 'localStorage.removeItem("micmash-automatic-updates")' : 'localStorage.setItem("micmash-automatic-updates","false")')
+    await command('browsingContext.reload', { context, wait: 'complete' })
+    for (let i=0; i<50 && !(await evaluate('!!document.querySelector("#install-command")')); i++) await delay(50)
+    assert.equal(await evaluate('window.updateChecks || 0'), 0)
+  }
   await command('session.end')
 } finally {
   socket?.close()
