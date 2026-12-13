@@ -6,7 +6,7 @@ A soundboard for Discord, games, and other PipeWire voice apps. Built with Rust,
 
 ![Microphone effects and post-effects input level](docs/microphone.png)
 
-**Linux is the primary platform.** Windows support is experimental and covers clip playback and routing to an existing virtual audio cable. The virtual mic, microphone passthrough, and live effects use PipeWire on Linux.
+**Linux is the supported platform.** Windows code is experimental and untested on Windows. No Windows package has been released.
 
 ## Install on Linux
 
@@ -21,10 +21,6 @@ This builds the app with npm and Cargo and adds an application-menu entry for yo
 ## Build an AppImage
 
 Run `npm ci` and `npm run tauri:build` on Linux. The AppImage is written to `src-tauri/target/release/bundle/appimage/`. It requires the host audio stack and FFmpeg listed above.
-
-## Experimental Windows build
-
-Install Node.js, Rust (MSVC toolchain), the Visual Studio C++ Build Tools, WebView2, and FFmpeg on PATH. Run `npm ci` and `npm run tauri build -- --no-bundle`, then open the executable under `src-tauri/target/release`. To send clips to voice chat, install a virtual audio cable separately, choose its playback endpoint as **Voice-chat output** in Settings, and choose its recording endpoint in Discord. Select your headphones separately for private Preview. Mic passthrough and effects are currently Linux features.
 
 ## Use
 
