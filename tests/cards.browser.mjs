@@ -79,6 +79,14 @@ try {
     assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'))
   }
   await command('browsingContext.setViewport', { context, viewport: { width: 1060, height: 700 } })
+  await evaluate('[...document.querySelectorAll("nav button")].find(b => b.textContent === "Signal").click()')
+  assert.equal(await evaluate('document.querySelector(".signal-card input").value'), '48000')
+  await evaluate(`(() => {const e=document.querySelector(".signal-card input"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"96000"); e.dispatchEvent(new Event("input",{bubbles:true}))})()`)
+  await evaluate('document.querySelector(".signal-card .primary").click()')
+  await evaluate('[...document.querySelectorAll("nav button")].find(b => b.textContent === "Library").click()')
+  await evaluate('[...document.querySelectorAll("nav button")].find(b => b.textContent === "Signal").click()')
+  assert.equal(await evaluate('document.querySelector(".signal-card input").value'), '96000')
+  await evaluate('[...document.querySelectorAll("nav button")].find(b => b.textContent === "Library").click()')
   const firstCardSize = await evaluate('JSON.stringify([document.querySelector(".clip").offsetWidth, document.querySelector(".clip").offsetHeight])')
   await evaluate('document.querySelector(".clip").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))')
   await evaluate('[...document.querySelectorAll("[role=menuitem]")].find(b => b.textContent === "Edit card image").click()')
@@ -186,6 +194,29 @@ try {
   assert.equal(await evaluate('document.documentElement.dataset.theme'), 'nord')
   assert.equal(await evaluate('localStorage.getItem("soundboard-theme")'), 'nord')
   console.log('Browser passed: clip volume, mic output meter and gate controls, compressor setup, and ten selectable themes.')
+  await command('script.addPreloadScript', { functionDeclaration: `() => {
+    window.testToolsInstalled = false
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      invoke: async command => {
+        if (command === 'check_dependencies') return {
+          system: 'Ubuntu', optional: [], missing: window.testToolsInstalled ? [] : ['ffmpeg'],
+          command: window.testToolsInstalled ? null : 'sudo apt install ffmpeg'
+        }
+        if (command === 'board') throw Error('Empty test library')
+        return null
+      }
+    }
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copiedCommand = value } } })
+  }` })
+  await command('browsingContext.reload', { context, wait: 'complete' })
+  for (let i=0; i<50 && !(await evaluate('!!document.querySelector("#install-command")')); i++) await delay(50)
+  assert.equal(await evaluate('document.querySelector("#install-command").value'), 'sudo apt install ffmpeg')
+  await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Copy command").click()')
+  assert.equal(await evaluate('window.copiedCommand'), 'sudo apt install ffmpeg')
+  await evaluate('window.testToolsInstalled = true; [...document.querySelectorAll("dialog button")].find(b => b.textContent === "Check again").click()')
+  for (let i=0; i<50 && await evaluate('!!document.querySelector("#install-command")'); i++) await delay(50)
+  assert.ok(await evaluate('document.querySelector("dialog[open]").textContent.includes("All required runtime tools are installed.")'))
   await command('session.end')
 } finally {
   socket?.close()

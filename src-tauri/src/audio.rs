@@ -77,11 +77,16 @@ pub fn stop_child(child: &mut Child) {
 pub struct Mixer {
     modules: Vec<String>,
     filtered: Option<Child>,
-    route: Option<(String, bool, Effects)>,
+    route: Option<String>,
+    rate: Option<u32>,
 }
 
 impl Mixer {
-    fn ensure(&mut self) -> Result<(), String> {
+    pub fn ensure(&mut self, rate: u32) -> Result<(), String> {
+        if self.rate.is_some_and(|old| old != rate) {
+            self.stop();
+        }
+        let rate_arg = format!("rate={rate}");
         if list("sources")?.iter().any(|entry| entry["name"] == MIC) {
             if self.modules.is_empty() {
                 return Err("Another soundboard process owns the virtual microphone.".to_owned());
@@ -92,14 +97,17 @@ impl Mixer {
         let mix_name = format!("sink_name={MIX}");
         let mic_name = format!("source_name={MIC}");
         let master = format!("master={MIX}.monitor");
-        let description = format!("source_properties='device.description=\"{LABEL}\"'");
+        let description = format!(
+            "source_properties='device.description=\"{LABEL}\" audio.rate={rate} audio.format=F32LE'"
+        );
         let result = (|| {
             self.modules.push(pactl(&[
                 "load-module",
                 "module-null-sink",
                 &mix_name,
                 "sink_properties='device.description=\"MicMash Mix\"'",
-                "rate=48000",
+                &rate_arg,
+                "format=float32le",
                 "channels=2",
             ])?);
             self.modules.push(pactl(&[
@@ -108,13 +116,16 @@ impl Mixer {
                 &master,
                 &mic_name,
                 &description,
-                "rate=48000",
+                &rate_arg,
+                "format=float32le",
                 "channels=2",
             ])?);
             Ok(())
         })();
         if result.is_err() {
             self.stop();
+        } else {
+            self.rate = Some(rate);
         }
         result
     }
@@ -125,19 +136,20 @@ impl Mixer {
         cleanup: bool,
         effects: &Effects,
         directory: &Path,
+        rate: u32,
+        quality: u8,
     ) -> Result<&'static str, String> {
-        self.ensure()?;
-        let desired = mic.map(|name| (name.to_owned(), cleanup, effects.clone()));
+        self.ensure(rate)?;
+        let desired = mic.map(|name| effects.configuration_at_rate(name, cleanup, rate, quality));
         let filter_exited = self
             .filtered
             .as_mut()
             .is_some_and(|child| child.try_wait().ok().flatten().is_some());
         if desired != self.route || filter_exited {
             self.stop_input();
-            if let Some(name) = mic {
+            if let Some(config) = &desired {
                 let path = directory.join("mic-chain.conf");
-                std::fs::write(&path, effects.configuration(name, cleanup))
-                    .map_err(|error| error.to_string())?;
+                std::fs::write(&path, config).map_err(|error| error.to_string())?;
                 self.filtered = Some(
                     crate::diagnostics::spawn(
                         Command::new("pipewire")
@@ -194,6 +206,7 @@ impl Mixer {
 
     pub fn stop(&mut self) {
         self.stop_input();
+        self.rate = None;
         for module in self.modules.drain(..).rev() {
             let _ = pactl(&["unload-module", &module]);
         }
@@ -206,7 +219,7 @@ impl Drop for Mixer {
     }
 }
 
-pub fn decode(path: &Path, wave: &Path, volume: u16) -> io::Result<Child> {
+pub fn decode(path: &Path, wave: &Path, volume: u16, rate: u32) -> io::Result<Child> {
     let mut command = Command::new("ffmpeg");
     #[cfg(windows)]
     {
@@ -223,7 +236,7 @@ pub fn decode(path: &Path, wave: &Path, volume: u16) -> io::Result<Child> {
                 "-ac",
                 "2",
                 "-ar",
-                "48000",
+                &rate.to_string(),
                 "-c:a",
                 "pcm_f32le",
                 "-af",

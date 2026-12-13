@@ -207,3 +207,19 @@ dialog:has(.settings-group) { max-height: 92vh; overflow-y: auto; }
 
 .art-color-row { display: grid; grid-template-columns: 42px 1fr; gap: 8px; margin-top: 4px; }
 dialog .art-color-row input[type="color"] { height: 100%; padding: 3px; cursor: pointer; }
+
+.install-command { display: block; width: 100%; margin: 8px 0; padding: 10px; resize: vertical; font: 13px monospace; background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+dialog:has(#dependency-title) details { margin-top: 16px; }
+
+.signal-settings, .signal-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr)); gap:14px; margin:16px 0 24px; }
+.signal-card { display:grid; align-content:start; gap:10px; padding:16px; background:var(--surface); border:1px solid var(--line); border-radius:12px; }
+.signal-card h2,.signal-card h3,.signal-card p,.signal-card dl { margin:0; }
+.signal-card small,.signal-card dt { color:var(--muted); }
+.signal-card form,.signal-card dl div { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.signal-card input { width:110px; padding:7px; color:var(--text); background:var(--field); border:1px solid var(--line); border-radius:6px; }
+.signal-card meter { width:100%; height:12px; }
+.signal-card dl div { align-items:baseline; margin:5px 0; font-size:13px; }
+.signal-card dd { margin:0; overflow-wrap:anywhere; text-align:right; font-variant-numeric:tabular-nums; }
+.signal-card strong { color:var(--red); }
+
+.signal-card form { flex-wrap:wrap; }

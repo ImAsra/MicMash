@@ -43,6 +43,20 @@ Run `npm ci` and `npm run tauri:build` on Linux. The AppImage is written to `src
 - Right-click a clip to change its saved volume. The master clip volume still applies. Select one of ten themes in **Settings**.
 - By default, the window close button hides the app to the tray and keeps the mix active. Turn off **Close button hides to tray** in Settings if the close button should quit. Left-click the tray icon to show or hide the window. Right-click for the tray menu. Turn on startup in Settings to start hidden at login.
 
+On Linux, background shortcuts use the XDG GlobalShortcuts portal with Python 3, dbus-python, PyGObject, and libxkbcommon. Save a binding and approve the desktop shortcut request if prompted. The Shortcuts dialog shows the desktop-assigned triggers. On desktops without a compatible portal, shortcuts work in the focused MicMash window.
+
+## Signal monitoring on Linux
+
+Open **Signal** to see sample peak, RMS, digital headroom, and negotiated formats for the mic input, MicMash virtual microphone, and default speaker output. Hardware PCM details appear when ALSA exposes them. The meters operate while the panel is open. Unity bypass applies zero mic gain and a copy-only filter graph. Set the virtual mix rate from 8,000 to 192,000 Hz and adjust PipeWire mic resampler quality from 0 to 14. Changing the mix rate reconnects the virtual devices. The desktop graph, hardware, and Discord can use other rates.
+
+## Troubleshooting audio sharing
+
+At startup, MicMash checks for audio tools and plugins. If something is missing, the dependency dialog offers a package command to copy on supported distributions.
+
+If music sounds distant in Discord, select **MicMash** as the microphone and **Studio** as the input profile. In **Share audio**, select the playing music app and start at **100%** for unity gain. Temporarily disable mic passthrough while the music plays. If the listener still hears the track, the digital share is reaching the call. If it disappears, check the selected app and route before raising the volume.
+
+Open **Settings → Diagnostics → Open debug log** to inspect share selections, requested volume, and routing errors. The log describes local routing. It cannot measure what a listener receives after Discord processes the mix.
+
 ## Test
 
 ```sh
@@ -52,7 +66,7 @@ npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-On Linux with a live PipeWire session and the optional plugins installed, run `cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored` to validate the full mic graph and measure output-gain changes against isolated test devices. Unit tests check that every mic slider updates its graph control.
+On Linux with a live PipeWire session and the optional plugins installed, run `cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored --test-threads=1` to validate the full mic graph and measure output-gain changes against isolated test devices. The live sharing test checks that a selected app keeps playing locally, feeds the mix, and disconnects when sharing stops. Unit tests cover the share-volume gain curve and mic slider mappings.
 
 The npm tests cover filtering and shortcut labels. Rust tests verify that private preview never targets the voice-chat mixer and that monitoring a sent clip is optional.
 
@@ -61,5 +75,3 @@ With Firefox installed, run `npm run test:browser` to test whole-card Send and t
 ## License
 
 GNU General Public License, version 3 only. See [LICENSE](LICENSE).
-
-On Linux, background shortcuts use the XDG GlobalShortcuts portal with Python 3, dbus-python, PyGObject, and libxkbcommon. Save a binding and approve the desktop shortcut request if prompted. The Shortcuts dialog shows the desktop-assigned triggers. On desktops without a compatible portal, shortcuts work in the focused MicMash window.

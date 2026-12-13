@@ -100,6 +100,12 @@ mod linux {
     const INPUT: &str = "linux_soundboard_share_input";
     const OUTPUT: &str = "linux_soundboard_share_output";
 
+    // wpctl exposes a cubic volume scale. The sharing slider, like clip gain,
+    // expresses a percentage of the original PCM amplitude.
+    fn share_gain(volume: u8) -> String {
+        (f64::from(volume.min(200)) / 100.0).cbrt().to_string()
+    }
+
     #[derive(Default)]
     pub struct Bus {
         child: Option<std::process::Child>,
@@ -158,7 +164,7 @@ mod linux {
                 }
                 let id = id.ok_or("Audio sharing stream is unavailable.")?;
                 let result = Command::new("wpctl")
-                    .args(["set-volume", &id.to_string(), &format!("{volume}%")])
+                    .args(["set-volume", &id.to_string(), &share_gain(volume)])
                     .output()
                     .map_err(|e| e.to_string())?;
                 if !result.status.success() {
@@ -245,6 +251,13 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn share_slider_uses_linear_amplitude() {
+            for volume in [0, 25, 50, 75, 100, 150, 200] {
+                let wire_volume: f64 = share_gain(volume).parse().unwrap();
+                assert!((wire_volume.powi(3) - f64::from(volume) / 100.0).abs() < 1e-8);
+            }
+        }
         #[test]
         #[ignore = "requires a running Linux PipeWire session with FFmpeg"]
         fn selected_app_audio_fans_out_and_disconnects() {

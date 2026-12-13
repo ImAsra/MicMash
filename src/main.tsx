@@ -1,3 +1,5 @@
+import { Signal } from './signal'
+import { DependencyDialog, type DependencyReport } from './dependencies'
 import { ArtworkEditor, Picture, readArtwork, writeArtwork, type Art } from './artwork'
 import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -26,13 +28,13 @@ function Icon({ name }: { name: IconName }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
 
-type Settings = MicSettings & { folder: string; joinClip: string; output: string; sendOutput: string; monitor: boolean; startup: boolean; startInTray: boolean | null; closeToTray: boolean; volume: number; shortcuts: Bindings; clipVolumes: Record<string, number>; micProfiles: Record<string, MicSettings> }
+type Settings = MicSettings & { folder: string; joinClip: string; outputRate: number; resampleQuality: number; output: string; sendOutput: string; monitor: boolean; startup: boolean; startInTray: boolean | null; closeToTray: boolean; volume: number; shortcuts: Bindings; clipVolumes: Record<string, number>; micProfiles: Record<string, MicSettings> }
 type Device = { id: string; label: string }
 type Board = { platform: string; clips: Clip[]; route: string; settings: Settings }
 type Devices = { inputs: Device[]; outputs: Device[] }
 type Mode = 'send' | 'preview'
 const initial: Board = { platform: 'linux', clips: [], route: 'Starting audio…', settings: {
-  folder: '', joinClip: '', input: '', output: '', sendOutput: '', passthrough: true, noise: false, monitor: true, startup: false, startInTray: null, closeToTray: true, volume: 100, shortcuts: {}, clipVolumes: {}, micProfiles: {}, effects: defaultEffects,
+  folder: '', joinClip: '', outputRate: 48000, resampleQuality: 4, input: '', output: '', sendOutput: '', passthrough: true, noise: false, monitor: true, startup: false, startInTray: null, closeToTray: true, volume: 100, shortcuts: {}, clipVolumes: {}, micProfiles: {}, effects: defaultEffects,
 } }
 const demo = !('__TAURI_INTERNALS__' in window) && new URLSearchParams(location.search).has('preview')
 const demoBoard: Board = {
@@ -59,8 +61,8 @@ function DiscordGuide({ windows, close }: { windows: boolean; close: () => void 
   </dialog>
 }
 
-function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, openGuide }: {
-  clips: Clip[]; value: Settings; close: () => void; save: (settings: Settings) => Promise<void>; theme: Theme; setTheme: (theme: Theme) => void; windows: boolean; openGuide: () => void
+function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, openGuide, checkDeps }: {
+  clips: Clip[]; value: Settings; close: () => void; save: (settings: Settings) => Promise<void>; theme: Theme; setTheme: (theme: Theme) => void; windows: boolean; openGuide: () => void; checkDeps: () => Promise<void>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [form, setForm] = useState(value)
@@ -141,6 +143,7 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
         <label className="check"><input type="checkbox" checked={form.closeToTray} onChange={event => update('closeToTray', event.target.checked)} />Close button hides to tray</label>
       </fieldset>
       <fieldset className="settings-group"><legend>Diagnostics</legend>
+        {!windows && <button type="button" className="secondary" onClick={() => void checkDeps().catch(error => setError(String(error)))}>Check dependencies</button>}
         <button type="button" className="secondary" onClick={() => void invoke('open_debug_log').catch(e => setError(String(e)))}>Open debug log</button>
       </fieldset>
       {error && <p className="error" role="alert">{error}</p>}
@@ -269,13 +272,28 @@ function AudioShare() {
 function App() {
   const [data, setData] = useState(demo ? demoBoard : initial)
   const [query, setQuery] = useState('')
-  const [tab, setTab] = useState<'library' | 'microphone' | 'sharing'>('library')
+  const [tab, setTab] = useState<'library' | 'microphone' | 'sharing' | 'signal'>('library')
   useEffect(() => { debug('Opened tab: ' + tab) }, [tab])
   const [theme, setTheme] = useState<Theme>(() => storedTheme(localStorage.getItem('soundboard-theme')))
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('soundboard-theme', theme)
   }, [theme])
+  const [dependencies, setDependencies] = useState<DependencyReport>()
+  const [startupChecked, setStartupChecked] = useState(demo)
+  async function checkDependencies() {
+    const report = demo ? { system: 'Linux', missing: [], optional: [], command: null } : await invoke<DependencyReport>('check_dependencies')
+    setDependencies(report)
+  }
+  useEffect(() => {
+    if (demo) return
+    let current = true
+    invoke<DependencyReport>('check_dependencies').then(report => {
+      if (current && report.missing.length) setDependencies(report)
+    }).catch(error => debug('Startup dependency check failed: ' + String(error), 'error'))
+      .finally(() => { if (current) setStartupChecked(true) })
+    return () => { current = false }
+  }, [])
   const [guide, setGuide] = useState(!localStorage.getItem('micmash-hide-guide'))
   const freeVolume = useRef(false)
   const [settings, setSettings] = useState(false)
@@ -355,7 +373,7 @@ function App() {
   }
   const receiveShortcut = useRef((path: string) => {})
   receiveShortcut.current = path => {
-    if (document.hasFocus() && (guide || settings || shortcuts || editor)) return
+    if (document.hasFocus() && (dependencies || guide || settings || shortcuts || editor)) return
     const clip = data.clips.find(item => item.path === path && data.settings.shortcuts[path])
     if (clip) triggerClip(clip, true)
   }
@@ -373,7 +391,7 @@ function App() {
     return () => { disposed = true; void listening.then(off => off()) }
   }, [data.platform])
   function shortcut(event: KeyboardEvent) {
-    if (guide || settings || shortcuts || editor) return
+    if (dependencies || guide || settings || shortcuts || editor) return
     if (event.key === 'Escape') {
       if (menuPath) {
         menuRef.current?.previousElementSibling instanceof HTMLElement && menuRef.current.previousElementSibling.focus()
@@ -429,6 +447,7 @@ function App() {
         <button aria-current={tab === 'library' ? 'page' : undefined} onClick={() => setTab('library')}>Library</button>
         {data.platform !== 'windows' && <button aria-current={tab === 'microphone' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('microphone') }}>Microphone</button>}
         {data.platform === 'linux' && <button aria-current={tab === 'sharing' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('sharing') }}>Audio sharing</button>}
+        {data.platform === 'linux' && <button aria-current={tab === 'signal' ? 'page' : undefined} onClick={() => {setMenuPath(undefined); setTab('signal')}}>Signal</button>}
       </nav>
       <div className="app-actions">
         <span className={`route ${routeReady ? 'route-ready' : ''}`} title={data.route}><i />{data.route.startsWith('Audio unavailable') ? 'Audio unavailable' : data.route}</span>
@@ -438,7 +457,9 @@ function App() {
     </header>
     <main>
       {data.platform === 'linux' && <div hidden={tab !== 'sharing'}><AudioShare /></div>}
-      {tab === 'sharing' ? null : tab === 'microphone' ? <Microphone value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /> : <>
+      {tab === 'signal' ? <Signal rate={data.settings.outputRate} quality={data.settings.resampleQuality} route={data.route} dry={data.settings.effects.bypass && data.settings.effects.gain === 0} demo={demo}
+        applyRate={(outputRate,resampleQuality) => save({...data.settings, outputRate, resampleQuality})}
+        applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:true,gain:0}})} /> : tab === 'sharing' ? null : tab === 'microphone' ? <Microphone value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /> : <>
       <div className="library-heading">
         <div><h1>Sound library</h1><p>{folder ? `${folder} · ${data.clips.length} clips` : 'Choose a folder to load your clips.'}</p></div>
         <div className="library-actions">
@@ -520,8 +541,9 @@ function App() {
       setEditor(undefined)
     }} />}
     {shortcuts && <ShortcutsDialog desktopStatus={desktopStatus} clips={data.clips} value={data.settings.shortcuts} close={() => setShortcuts(false)} save={saveShortcuts} />}
-    {guide && <DiscordGuide windows={data.platform === 'windows'} close={() => setGuide(false)} />}
-    {settings && <SettingsDialog clips={data.clips} openGuide={() => setGuide(true)} value={data.settings} close={() => setSettings(false)} save={save} theme={theme} setTheme={setTheme} windows={data.platform === 'windows'} />}
+    {guide && startupChecked && !dependencies && <DiscordGuide windows={data.platform === 'windows'} close={() => setGuide(false)} />}
+    {settings && <SettingsDialog checkDeps={checkDependencies} clips={data.clips} openGuide={() => setGuide(true)} value={data.settings} close={() => setSettings(false)} save={save} theme={theme} setTheme={setTheme} windows={data.platform === 'windows'} />}
+    {dependencies && <DependencyDialog report={dependencies} recheck={checkDependencies} close={() => setDependencies(undefined)} />}
   </div>
 }
 

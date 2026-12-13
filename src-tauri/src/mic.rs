@@ -239,7 +239,18 @@ impl Effects {
         nodes
     }
 
+    #[cfg(test)]
     pub fn configuration(&self, source: &str, noise: bool) -> String {
+        self.configuration_at_rate(source, noise, 48000, 4)
+    }
+
+    pub fn configuration_at_rate(
+        &self,
+        source: &str,
+        noise: bool,
+        output_rate: u32,
+        quality: u8,
+    ) -> String {
         let nodes = self.nodes(noise);
         let links = nodes
             .windows(2)
@@ -267,6 +278,22 @@ impl Effects {
         );
         include_str!("../mic-chain.conf")
             .replace("@GRAPH@", &body)
+            .replace("@QUALITY@", &quality.min(14).to_string())
+            .replace(
+                "@RATE@",
+                &if !self.enabled(noise) {
+                    String::new()
+                } else {
+                    format!(
+                        "audio.rate = {}",
+                        if noise && !self.bypass {
+                            48000
+                        } else {
+                            output_rate
+                        }
+                    )
+                },
+            )
             .replace(
                 "@SOURCE@",
                 &serde_json::to_string(source).expect("serializable source string"),
@@ -289,6 +316,23 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dry_path_negotiates_rate_and_cleanup_keeps_48khz() {
+        let mut fx = Effects::default();
+        let config = fx.configuration_at_rate("mic", false, 96000, 10);
+        assert!(config.contains("label = copy"));
+        assert!(!config.contains("audio.rate ="));
+        assert_eq!(config.matches("resample.quality = 10").count(), 2);
+        fx.gain = 6;
+        assert!(
+            fx.configuration_at_rate("mic", false, 96000, 4)
+                .contains("audio.rate = 96000")
+        );
+        assert!(
+            fx.configuration_at_rate("mic", true, 96000, 4)
+                .contains("audio.rate = 48000")
+        );
+    }
     #[test]
     fn processing_is_serial_and_outputs_into_the_mix() {
         let mut effects = Effects::default();

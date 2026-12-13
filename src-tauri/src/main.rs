@@ -1,12 +1,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod audio;
+mod dependencies;
 mod diagnostics;
 #[cfg(target_os = "linux")]
 mod join_sound;
 mod meter;
 mod mic;
 mod share;
+#[cfg(target_os = "linux")]
+mod signals;
 #[cfg(windows)]
 mod windows_audio;
 
@@ -60,6 +63,8 @@ struct Settings {
     startup: bool,
     start_in_tray: Option<bool>,
     join_clip: String,
+    output_rate: u32,
+    resample_quality: u8,
     close_to_tray: bool,
     volume: u8,
     shortcuts: BTreeMap<String, serde_json::Value>,
@@ -85,6 +90,8 @@ impl Default for Settings {
             startup: false,
             start_in_tray: None,
             join_clip: String::new(),
+            output_rate: 48000,
+            resample_quality: 4,
             close_to_tray: true,
             volume: 100,
             shortcuts: BTreeMap::new(),
@@ -171,6 +178,8 @@ impl Engine {
                 self.settings.noise,
                 &self.settings.effects,
                 self.work.path(),
+                self.settings.output_rate,
+                self.settings.resample_quality,
             )?;
             Ok::<_, String>(if self.settings.passthrough && input.is_none() {
                 "Mic unavailable".to_owned()
@@ -224,6 +233,37 @@ fn supported(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+#[tauri::command]
+async fn signal_levels(app: AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "linux")]
+    return tauri::async_runtime::spawn_blocking(move || {
+        let input = app.state::<Shared>().lock().unwrap().settings.input.clone();
+        let meters = app.state::<Mutex<signals::Meters>>();
+        let visible = app
+            .get_webview_window("main")
+            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+        let mut meters = meters.lock().unwrap();
+        if !visible {
+            *meters = signals::Meters::default();
+            return Ok(serde_json::json!([]));
+        }
+        let report = meters.report(&input)?;
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    Ok(serde_json::json!([]))
+}
+
+#[tauri::command]
+fn stop_signal_levels(app: AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        *app.state::<Mutex<signals::Meters>>().lock().unwrap() = signals::Meters::default();
+    }
 }
 
 #[tauri::command]
@@ -364,8 +404,31 @@ fn save_settings(
     if settings.startup != engine.settings.startup {
         configure_startup(settings.startup)?;
     }
+    if settings.resample_quality > 14 {
+        return Err("Resampler quality must be between 0 and 14.".into());
+    }
+    if !(8000..=192000).contains(&settings.output_rate) {
+        return Err("Choose a sample rate between 8000 and 192000 Hz.".into());
+    }
     let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
-    fs::write(&engine.settings_path, bytes).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    let changed = settings.output_rate != engine.settings.output_rate;
+    #[cfg(target_os = "linux")]
+    if changed {
+        engine.stop();
+        engine.share_bus.stop();
+        if let Err(error) = engine.mixer.ensure(settings.output_rate) {
+            engine.sync_audio();
+            return Err(format!("Could not apply the output rate: {error}"));
+        }
+    }
+    if let Err(error) = fs::write(&engine.settings_path, bytes) {
+        #[cfg(target_os = "linux")]
+        if changed {
+            engine.sync_audio();
+        }
+        return Err(error.to_string());
+    }
     log::info!(
         "Settings saved: join clip={:?}, volume={}, passthrough={}, cleanup={}, effects bypass={}",
         settings.join_clip,
@@ -558,7 +621,8 @@ fn play(
         .unwrap_or_default()
         .to_string_lossy()
         .replace(['_', '-'], " ");
-    let child = audio::decode(&path, &wave, volume).map_err(|error| error.to_string())?;
+    let child = audio::decode(&path, &wave, volume, engine.settings.output_rate)
+        .map_err(|error| error.to_string())?;
     engine.children.push(child);
     drop(engine);
 
@@ -710,6 +774,8 @@ fn main() {
             let start_hidden = settings
                 .start_in_tray
                 .unwrap_or_else(|| std::env::args().any(|arg| arg == "--tray"));
+            #[cfg(target_os = "linux")]
+            app.manage(Mutex::new(signals::Meters::default()));
             app.manage(Mutex::new(Engine {
                 settings,
                 settings_path,
@@ -853,8 +919,11 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            dependencies::check_dependencies,
             diagnostics::frontend_log,
             diagnostics::open_debug_log,
+            signal_levels,
+            stop_signal_levels,
             board,
             devices,
             choose_folder,
@@ -875,6 +944,7 @@ fn main() {
         if matches!(event, tauri::RunEvent::Exit) {
             log::info!("MicMash shutting down");
             exiting.store(true, Ordering::Release);
+            stop_signal_levels(app.clone());
             if let Some(state) = app.try_state::<Shared>() {
                 let mut engine = state.lock().unwrap();
                 engine.stop();
