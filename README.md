@@ -13,11 +13,11 @@ A soundboard for Discord, games, and other PipeWire voice apps. Built with Rust,
 Download the AppImage matching your architecture (amd64 or arm64) from the [latest MicMash release](https://github.com/ImAsra/MicMash/releases/latest) for Linux. In your file manager, enable **Allow executing file as program**, then double-click the AppImage. From a terminal in your download folder, you can also run:
 
 ~~~sh
-chmod +x MicMash_0.4.1_amd64.AppImage
-./MicMash_0.4.1_amd64.AppImage
+chmod +x MicMash_0.4.2_amd64.AppImage
+./MicMash_0.4.2_amd64.AppImage
 ~~~
 
-Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. Starting with 0.4.1, the AppImage checks GitHub Releases on launch and installs signed updates in place. Quit and reopen to run the new version. Keep the file in a writable folder. Builds through 0.3.0 need one manual upgrade. The update feed becomes available to users when the repository is public.
+Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. Starting with 0.4.1, the AppImage checks GitHub Releases on launch and installs signed updates in place. Quit and reopen to run the new version. For a manual check, open Settings and choose **Check for updates**. Keep the file in a writable folder. Builds through 0.3.0 need one manual upgrade. The update feed becomes available to users when the repository is public.
 
 ## Build and install from source on Linux
 
@@ -35,7 +35,7 @@ Run `npm ci` and `npm run tauri:build` on Linux. The AppImage is written to `src
 
 ## Publishing signed AppImages
 
-Set the same version in package.json, the npm lockfile, Cargo.toml, Cargo.lock, and tauri.conf.json. Push the matching v-prefixed tag. GitHub Actions builds on native x86-64 and ARM64 Ubuntu runners, signs each AppImage with the repository secret TAURI_SIGNING_PRIVATE_KEY, and publishes both files and latest.json together. Back up the signing key privately so future releases can update existing installations.
+Add the new release notes to src/changelog.ts and keep at least the two preceding releases. Set the same version in package.json, the npm lockfile, Cargo.toml, Cargo.lock, and tauri.conf.json. Push the matching v-prefixed tag. GitHub Actions builds on native x86-64 and ARM64 Ubuntu runners, signs each AppImage with the repository secret TAURI_SIGNING_PRIVATE_KEY, and publishes both files and latest.json together. Back up the signing key privately so future releases can update existing installations.
 
 ## Use
 

@@ -1,4 +1,4 @@
-import { ReleaseStatus } from './release-status'
+import { ReleaseStatus, UpdateSettings } from './release-status'
 import { Signal } from './signal'
 import { DependencyDialog, type DependencyReport } from './dependencies'
 import { ArtworkEditor, Picture, readArtwork, writeArtwork, type Art } from './artwork'
@@ -143,6 +143,7 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
         </select>
         <label className="check"><input type="checkbox" checked={form.closeToTray} onChange={event => update('closeToTray', event.target.checked)} />Close button hides to tray</label>
       </fieldset>
+      {!windows && <UpdateSettings />}
       <fieldset className="settings-group"><legend>Diagnostics</legend>
         {!windows && <button type="button" className="secondary" onClick={() => void checkDeps().catch(error => setError(String(error)))}>Check dependencies</button>}
         <button type="button" className="secondary" onClick={() => void invoke('open_debug_log').catch(e => setError(String(e)))}>Open debug log</button>

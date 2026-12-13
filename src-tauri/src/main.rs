@@ -729,11 +729,19 @@ fn toggle_window(app: &AppHandle) {
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum UpdateResult {
+    Current,
+    Unsupported,
+    Installed { version: String },
+}
+
 #[tauri::command]
-async fn auto_update(app: tauri::AppHandle) -> Result<Option<String>, String> {
+async fn auto_update(app: tauri::AppHandle) -> Result<UpdateResult, String> {
     use tauri_plugin_updater::UpdaterExt;
     if !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_none() {
-        return Ok(None);
+        return Ok(UpdateResult::Unsupported);
     }
     let updater = app
         .updater_builder()
@@ -747,9 +755,9 @@ async fn auto_update(app: tauri::AppHandle) -> Result<Option<String>, String> {
             .await
             .map_err(|e| e.to_string())?;
         log::info!("Installed signed update {version}");
-        return Ok(Some(version));
+        return Ok(UpdateResult::Installed { version });
     }
-    Ok(None)
+    Ok(UpdateResult::Current)
 }
 
 fn main() {
