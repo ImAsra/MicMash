@@ -8,7 +8,18 @@ A soundboard for Discord, games, and other PipeWire voice apps. Built with Rust,
 
 **Linux is the supported platform.** Windows code is experimental and untested on Windows. No Windows package has been released.
 
-## Install on Linux
+## Download the Linux AppImage
+
+Download the amd64 AppImage from the [latest MicMash release](https://github.com/ImAsra/MicMash/releases/latest) for an x86-64 Linux system. In your file manager, enable **Allow executing file as program**, then double-click the AppImage. From a terminal in your download folder, you can also run:
+
+~~~sh
+chmod +x MicMash_0.2.0_amd64.AppImage
+./MicMash_0.2.0_amd64.AppImage
+~~~
+
+Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. To update manually, quit MicMash and launch the new AppImage. If you use start at login and changed the AppImage path, turn start at login off and back on in the new version.
+
+## Build and install from source on Linux
 
 You need a Rust toolchain, Node.js 22.18 or newer, npm, GTK 3 and WebKitGTK 4.1 development libraries, and an AppIndicator-compatible tray library. For audio, install PipeWire with its PulseAudio compatibility server, `pactl`, `paplay`, and FFmpeg. Optional mic noise cleanup requires the [RNNoise LADSPA plugin](https://github.com/werman/noise-suppression-for-voice) and PipeWire filter-chain support. The compressor, gate, de-esser, and limiter also require the LSP LV2 plugins and PipeWire LV2 filter-graph support. Arch packages include `base-devel`, `webkit2gtk-4.1`, `libappindicator`, `libpulse`, `pipewire-pulse`, `ffmpeg`, `lsp-plugins-lv2`, and, for noise cleanup, `noise-suppression-for-voice`.
 
