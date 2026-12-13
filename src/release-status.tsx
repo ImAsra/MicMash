@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { invoke } from './debug'
+import { releases } from './changelog'
 import metadata from '../package.json'
 
 type Result = { status: 'current' | 'unsupported' } | { status: 'installed'; version: string }
@@ -38,6 +39,12 @@ export function UpdateSettings() {
   return <fieldset className="settings-group"><legend>Updates</legend>
     <button type="button" className="secondary" disabled={result.status === 'checking' || result.status === 'installed'} onClick={() => void check()}>Check for updates</button>
     <span role="status">{message(result)}</span>
+    <details className="release-notes"><summary>View changelog</summary>
+      {releases.map(release => <section key={release.version}>
+        <h3>v{release.version}</h3>
+        <ul>{release.changes.map(change => <li key={change}>{change}</li>)}</ul>
+      </section>)}
+    </details>
   </fieldset>
 }
 export function ReleaseStatus() {
