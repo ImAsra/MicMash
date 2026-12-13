@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { preview } from 'vite'
+
+const server = await preview({ preview: { host: '127.0.0.1', port: 0 } })
+const profile = await mkdtemp(join(tmpdir(), 'soundboard-browser-'))
+const browser = spawn('firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', '--width', '1060', '--height', '700'], {
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
+const exited = once(browser, 'exit')
+let socket
+try {
+  const url = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Firefox BiDi does not respond')), 10000)
+    function output(chunk) {
+      const match = chunk.toString().match(/WebDriver BiDi listening on (ws:\/\/[^\s]+)/)
+      if (match) { clearTimeout(timer); resolve(match[1]) }
+    }
+    browser.stderr.on('data', output)
+    browser.stdout.on('data', output)
+  })
+  socket = new WebSocket(`${url}/session`)
+  await once(socket, 'open')
+  let id = 0
+  async function command(method, params = {}) {
+    const request = ++id
+    const response = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        socket.removeEventListener('message', received)
+        reject(new Error(`Timed out: ${method}`))
+      }, 10000)
+      function received({ data }) {
+        const reply = JSON.parse(data)
+        if (reply.id !== request) return
+        clearTimeout(timer)
+        socket.removeEventListener('message', received)
+        if (reply.type === 'error') reject(new Error(`${method}: ${reply.message}`))
+        else resolve(reply.result)
+      }
+      socket.addEventListener('message', received)
+    })
+    socket.send(JSON.stringify({ id: request, method, params }))
+    return response
+  }
+  await command('session.new', { capabilities: {} })
+  const { contexts } = await command('browsingContext.getTree')
+  const context = contexts[0].context
+  await command('browsingContext.navigate', {
+    context, url: `http://127.0.0.1:${server.httpServer.address().port}/?preview`, wait: 'complete',
+  })
+  async function evaluate(expression) {
+    const result = await command('script.evaluate', { expression, target: { context }, awaitPromise: false })
+    if (result.type === 'exception') throw new Error(result.exceptionDetails.text)
+    return result.result.value
+  }
+  for (let attempt = 0; attempt < 30 && !(await evaluate('document.querySelectorAll(".clip").length')); attempt++) {
+    await delay(50)
+  }
+  assert.ok(await evaluate('document.querySelector("dialog[open]").textContent.includes("MicMash Mix")'))
+  await evaluate('document.querySelector("dialog input[type=checkbox]").click()')
+  await evaluate('document.querySelector("dialog .icon-button").click()')
+  assert.equal(await evaluate('localStorage.getItem("micmash-hide-guide")'), '1')
+  assert.equal(await evaluate('document.querySelectorAll(".clip").length'), 8)
+  await evaluate('[...document.querySelectorAll("nav button")].find(b => b.textContent === "Audio sharing").click()')
+  assert.equal(await evaluate('document.querySelector("#share-volume").value'), '100')
+  assert.deepEqual(JSON.parse(await evaluate('JSON.stringify([...document.querySelector("#audio-share").options].map(option => option.textContent))')), ['Off', 'Entire system'])
+  await evaluate('document.querySelector(".share-controls button").click()')
+  assert.equal(await evaluate('document.querySelector(".share-controls button").getAttribute("aria-pressed")'), 'true')
+  await evaluate('[...document.querySelectorAll("nav button")].find(b => b.textContent === "Library").click()')
+  for (const width of [1060, 1920, 2560]) {
+    await command('browsingContext.setViewport', { context, viewport: { width, height: 900 } })
+    const gridWidth = await evaluate('document.querySelector(".grid").getBoundingClientRect().width')
+    assert.ok(gridWidth >= width - 90, `Library uses available width at ${width}px`)
+    assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'))
+  }
+  await command('browsingContext.setViewport', { context, viewport: { width: 1060, height: 700 } })
+  const firstCardSize = await evaluate('JSON.stringify([document.querySelector(".clip").offsetWidth, document.querySelector(".clip").offsetHeight])')
+  await evaluate('document.querySelector(".clip").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))')
+  await evaluate('[...document.querySelectorAll("[role=menuitem]")].find(b => b.textContent === "Edit card image").click()')
+  await evaluate(`(() => {
+    const file = new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="), c => c.charCodeAt(0))], "test.png", {type:"image/png"})
+    const dt = new DataTransfer(); dt.items.add(file)
+    const input = document.querySelector('input[type=file]'); input.files = dt.files; input.dispatchEvent(new Event('change', {bubbles:true}))
+  })()`)
+  for (let i=0; i<50 && !(await evaluate('document.querySelector(".art-preview img").src.startsWith("data:")')); i++) await delay(50)
+  assert.equal(await evaluate('document.querySelector(".art-preview img").src.startsWith("data:")'), true)
+  await evaluate(`(() => {
+    const picker = document.querySelector('input[type=color]')
+    picker.addEventListener('click', e => { e.preventDefault(); picker.dataset.opened = 'yes' }, {once:true})
+    document.querySelector('#background-hex').click()
+    picker.value = '#3579ac'
+    picker.dispatchEvent(new Event('input', {bubbles:true}))
+  })()`)
+  assert.equal(await evaluate('document.querySelector("input[type=color]").dataset.opened'), 'yes')
+  assert.equal(await evaluate('document.querySelector("#background-hex").value'), '#3579ac')
+  assert.equal(await evaluate('document.querySelector(".art-preview .art-frame").style.backgroundColor'), 'rgb(53, 121, 172)')
+  await evaluate('document.querySelector("dialog .primary").click()')
+  for (let i=0; i<50 && await evaluate('!!document.querySelector("dialog")'); i++) await delay(50)
+  assert.equal(await evaluate('document.querySelector(".clip-icon img").className'), 'art-fit')
+  const changeView = mode => evaluate(`document.querySelector('[data-view="${mode}"]').click()`)
+  await changeView('image')
+  assert.equal(await evaluate('document.querySelector(".card-cover img").className'), 'art-crop')
+  assert.equal(await evaluate('JSON.stringify([document.querySelector(".clip").offsetWidth, document.querySelector(".clip").offsetHeight])'), firstCardSize)
+  await evaluate('document.querySelector(".clip").click()')
+  await evaluate('document.querySelector(".transport button").click()')
+  assert.equal(await evaluate('document.querySelector("[role=status]").textContent'), 'Ready')
+  await changeView('detailed')
+  const { data } = await command('browsingContext.captureScreenshot', { context })
+  await writeFile('docs/preview.png', Buffer.from(data, 'base64'))
+
+  await evaluate('document.querySelector(".clip").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))')
+  assert.equal(await evaluate('document.querySelector("[role=menuitem]").textContent'), 'Preview privately')
+  assert.equal(await evaluate('document.querySelector("[role=status]").textContent'), 'Ready')
+  await evaluate('document.querySelector("[role=menuitem]").click()')
+  assert.match(await evaluate('document.querySelector("[role=status]").textContent'), /^Previewing privately/)
+  assert.equal(await evaluate('document.querySelectorAll("[role=menu]").length'), 0)
+  await evaluate('document.querySelector(".clip").click()')
+  assert.match(await evaluate('document.querySelector("[role=status]").textContent'), /^Sending/)
+  console.log('Browser passed: right-click opens Preview without sending, Preview is private, and clicking the card sends.')
+  assert.equal(await evaluate('document.querySelectorAll("kbd").length'), 0)
+  await evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "Shortcuts").click()')
+  await evaluate('[...document.querySelectorAll("dialog button")].find(button => button.getAttribute("aria-label") === "Assign shortcut for Bonk").click()')
+  await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyJ", key: "j", ctrlKey: true, bubbles: true }))')
+  await evaluate('[...document.querySelectorAll("dialog button")].find(button => button.textContent === "Save shortcuts").click()')
+  assert.equal(await evaluate('document.querySelector("kbd").textContent'), 'Ctrl+J')
+  await evaluate('document.body.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyJ", key: "j", ctrlKey: true, bubbles: true }))')
+  assert.match(await evaluate('document.querySelector("[role=status]").textContent'), /Sending.*Bonk/)
+  console.log('Browser passed: no default shortcuts, and a custom shortcut sends its assigned clip.')
+  await evaluate('document.querySelector(".clip").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))')
+  assert.equal(await evaluate('document.querySelector(".clip-volume input").value'), '100')
+  await evaluate(`(() => {
+    const input = document.querySelector(".clip-volume input")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "36")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })()`)
+  assert.equal(await evaluate('document.querySelector(".clip-volume output").textContent'), '36%')
+  await evaluate('[...document.querySelectorAll("nav button")].find(button => button.textContent === "Microphone").click()')
+  assert.equal(await evaluate('document.querySelector("[role=meter]").getAttribute("aria-label")'), 'Microphone output after processing')
+  assert.equal(await evaluate('document.querySelector(".gate-threshold input").value'), '-50')
+  await evaluate('[...document.querySelectorAll(".effect input")].find(input => input.getAttribute("aria-label") === "Enable Compressor").click()')
+  assert.equal(await evaluate('[...document.querySelectorAll("input")].some(input => input.getAttribute("aria-label") === "Compressor ratio")'), true)
+  await evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "Apply changes").click()')
+  assert.equal(await evaluate('document.querySelector(".mic-message").textContent'), 'Mic settings applied.')
+  await evaluate(`(() => {
+    const input = document.querySelector(".profile-name input")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Night chat")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })()`)
+  await evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "Save profile").click()')
+  assert.equal(await evaluate('document.querySelector(".mic-profiles select").value'), 'Night chat')
+  await evaluate('[...document.querySelectorAll(".effect input")].find(input => input.getAttribute("aria-label") === "Enable Compressor").click()')
+  await evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "Load").click()')
+  assert.equal(await evaluate('[...document.querySelectorAll(".effect input")].find(input => input.getAttribute("aria-label") === "Enable Compressor").checked'), true)
+  console.log('Browser passed: save and reload a named microphone profile.')
+  await evaluate('document.querySelector(".mic-bypass input").click()')
+  assert.match(await evaluate('document.querySelector(".bypass-info").textContent'), /Output gain still applies/)
+  assert.equal(await evaluate('[...document.querySelectorAll(".effect input")].find(input => input.getAttribute("aria-label") === "Enable Compressor").checked'), true)
+  console.log('Browser passed: dry mic bypass preserves the individual effect controls.')
+  const micShot = await command('browsingContext.captureScreenshot', { context })
+  await writeFile('docs/microphone.png', Buffer.from(micShot.data, 'base64'))
+  await evaluate('[...document.querySelectorAll(".appbar button")].find(button => button.textContent === "Settings").click()')
+  await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Discord setup guide").click()')
+  assert.equal(await evaluate('document.querySelector("#discord-guide-title").textContent'), 'Set up Discord')
+  await evaluate('document.querySelector("[aria-labelledby=discord-guide-title] .icon-button").click()')
+  assert.equal(await evaluate('document.querySelector("#join-clip").value'), '')
+  await evaluate(`(() => {const e=document.querySelector('#join-clip'); e.value='/demo/Bonk.wav'; e.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+  assert.equal(await evaluate('document.querySelector("#startup-window").value'), 'auto')
+  await evaluate(`(() => {const e=document.querySelector('#startup-window'); e.value='window'; e.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+  await evaluate('document.querySelector("dialog .primary").click()')
+  await evaluate('document.querySelector(".settings-button").click()')
+  assert.equal(await evaluate('document.querySelector("#join-clip").value'), '/demo/Bonk.wav')
+  assert.equal(await evaluate('document.querySelector("#startup-window").value'), 'window')
+  assert.equal(await evaluate('document.querySelector("#theme").options.length'), 10)
+  assert.equal(await evaluate('[...document.querySelectorAll("button")].filter(button => button.getAttribute("aria-label") === "Hide to tray").length'), 0)
+  assert.equal(await evaluate('[...document.querySelectorAll("dialog label")].find(label => label.textContent.includes("Close button hides to tray")).querySelector("input").checked'), true)
+  await evaluate(`(() => {
+    const select = document.querySelector("#theme")
+    select.value = "nord"
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })()`)
+  assert.equal(await evaluate('document.documentElement.dataset.theme'), 'nord')
+  assert.equal(await evaluate('localStorage.getItem("soundboard-theme")'), 'nord')
+  console.log('Browser passed: clip volume, mic output meter and gate controls, compressor setup, and ten selectable themes.')
+  await command('session.end')
+} finally {
+  socket?.close()
+  browser.kill()
+  await exited.catch(() => {})
+  await new Promise(resolve => server.httpServer.close(resolve))
+  await rm(profile, { recursive: true, force: true })
+}

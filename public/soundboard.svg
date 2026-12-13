@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    
+    <clipPath id="app-squircle">
+      <rect x="0" y="0" width="512" height="512" rx="112" ry="112" />
+    </clipPath>
+
+    
+    <mask id="pad-mask">
+      <rect x="0" y="0" width="512" height="512" fill="white" />
+      
+      <rect x="216" y="42" width="80" height="126" rx="36" fill="black" />
+      
+      <path d="M 176 122 A 80 80 0 0 0 336 122" fill="none" stroke="black" stroke-width="28" stroke-linecap="round" />
+      
+      <line x1="256" y1="160" x2="256" y2="225" stroke="black" stroke-width="28" stroke-linecap="round" />
+      
+      
+      <path d="M 90 278 C 130 278, 155 278, 172 278 C 195 278, 205 235, 218 215 C 235 190, 245 220, 258 262 C 272 305, 285 362, 308 355 C 328 348, 342 288, 356 278 C 376 268, 395 278, 422 278" fill="none" stroke="black" stroke-width="38" stroke-linecap="round" stroke-linejoin="round" />
+    </mask>
+  </defs>
+
+  
+  <g clip-path="url(#app-squircle)">
+    
+    <rect width="512" height="512" rx="112" ry="112" fill="#1A1C23" />
+
+    
+    <g mask="url(#pad-mask)">
+      
+      <rect x="114" y="120" width="134" height="134" rx="36" fill="#363854" />
+      
+      <rect x="264" y="120" width="134" height="134" rx="36" fill="#363854" />
+      
+      <rect x="114" y="270" width="134" height="134" rx="36" fill="#363854" />
+      
+      <rect x="264" y="270" width="134" height="134" rx="36" fill="#363854" />
+    </g>
+
+    
+    <g id="microphone">
+      
+      <line x1="256" y1="170" x2="256" y2="210" stroke="#B2AFF2" stroke-width="16" stroke-linecap="round" />
+      
+      <path d="M 190 120 A 66 66 0 0 0 322 120" fill="none" stroke="#B2AFF2" stroke-width="16" stroke-linecap="round" />
+      
+      <rect x="226" y="52" width="60" height="110" rx="30" fill="#B2AFF2" />
+    </g>
+
+    
+    <g id="wave">
+      <path d="M 112 278 C 130 278, 155 278, 172 278 C 195 278, 205 235, 218 215 C 235 190, 245 220, 258 262 C 272 305, 285 362, 308 355 C 328 348, 342 288, 356 278 C 376 268, 395 278, 400 278" fill="none" stroke="#B2AFF2" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+  </g>
+</svg>

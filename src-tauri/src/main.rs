@@ -1,0 +1,927 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod audio;
+mod diagnostics;
+#[cfg(target_os = "linux")]
+mod join_sound;
+mod meter;
+mod mic;
+mod share;
+#[cfg(windows)]
+mod windows_audio;
+
+#[cfg(not(windows))]
+use audio::{MIC, MIX};
+use audio::{Mixer, Playback};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Child,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tauri::{
+    AppHandle, Emitter, Manager, State, WindowEvent,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri_plugin_dialog::DialogExt;
+use walkdir::WalkDir;
+
+const APP_ID: &str = "org.linuxsoundboard.app";
+const EXTENSIONS: &[&str] = &[
+    "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "aiff", "aif", "wma",
+];
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MicProfile {
+    input: String,
+    passthrough: bool,
+    noise: bool,
+    effects: mic::Effects,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Settings {
+    folder: String,
+    input: String,
+    output: String,
+    send_output: String,
+    passthrough: bool,
+    noise: bool,
+    monitor: bool,
+    startup: bool,
+    start_in_tray: Option<bool>,
+    join_clip: String,
+    close_to_tray: bool,
+    volume: u8,
+    shortcuts: BTreeMap<String, serde_json::Value>,
+    clip_volumes: BTreeMap<String, u8>,
+    effects: mic::Effects,
+    mic_profiles: BTreeMap<String, MicProfile>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let folder = dirs::audio_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_default()
+            .join("Soundboard");
+        Self {
+            folder: folder.to_string_lossy().into(),
+            input: String::new(),
+            output: String::new(),
+            send_output: String::new(),
+            passthrough: true,
+            noise: false,
+            monitor: true,
+            startup: false,
+            start_in_tray: None,
+            join_clip: String::new(),
+            close_to_tray: true,
+            volume: 100,
+            shortcuts: BTreeMap::new(),
+            clip_volumes: BTreeMap::new(),
+            effects: mic::Effects::default(),
+            mic_profiles: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Clip {
+    path: String,
+    title: String,
+}
+#[derive(Serialize)]
+struct Device {
+    id: String,
+    label: String,
+}
+#[derive(Serialize)]
+struct Devices {
+    inputs: Vec<Device>,
+    outputs: Vec<Device>,
+}
+#[derive(Serialize)]
+struct BoardData {
+    platform: &'static str,
+    settings: Settings,
+    clips: Vec<Clip>,
+    route: String,
+}
+
+struct Engine {
+    settings: Settings,
+    settings_path: PathBuf,
+    work: tempfile::TempDir,
+    mixer: Mixer,
+    meter: meter::Meter,
+    #[cfg(target_os = "linux")]
+    shortcut_session: Option<Child>,
+    share_selection: String,
+    share_bus: share::Bus,
+    share_volume: u8,
+    route: String,
+    generation: u64,
+    children: Vec<Child>,
+}
+
+impl Engine {
+    fn stop(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        for mut child in self.children.drain(..) {
+            audio::stop_child(&mut child);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn sync_audio(&mut self) {
+        let result = (|| {
+            let inputs = audio::list("sources")?;
+            let acceptable = |name: &str| name != MIC && !name.ends_with(".monitor");
+            let default = audio::pactl(&["get-default-source"])?;
+            let selected = if self.settings.input.is_empty() && !acceptable(&default) {
+                inputs
+                    .iter()
+                    .filter_map(|entry| entry["name"].as_str())
+                    .find(|name| acceptable(name))
+                    .unwrap_or_default()
+            } else if self.settings.input.is_empty() {
+                &default
+            } else {
+                &self.settings.input
+            };
+            let input = self
+                .settings
+                .passthrough
+                .then_some(selected)
+                .filter(|name| {
+                    acceptable(name) && inputs.iter().any(|entry| entry["name"] == *name)
+                });
+            let status = self.mixer.sync(
+                input,
+                self.settings.noise,
+                &self.settings.effects,
+                self.work.path(),
+            )?;
+            Ok::<_, String>(if self.settings.passthrough && input.is_none() {
+                "Mic unavailable".to_owned()
+            } else {
+                status.to_owned()
+            })
+        })();
+        self.route = result.unwrap_or_else(|error| format!("Audio unavailable: {error}"));
+    }
+    #[cfg(windows)]
+    fn sync_audio(&mut self) {
+        self.route = if self.settings.send_output.is_empty() {
+            "Windows · Preview only".into()
+        } else {
+            "Windows · Cable output".into()
+        };
+    }
+}
+
+type Shared = Mutex<Engine>;
+
+fn clips(folder: &str) -> Vec<Clip> {
+    if folder.is_empty() {
+        return Vec::new();
+    }
+    let mut list: Vec<_> = WalkDir::new(folder)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file() && supported(entry.path()))
+        .map(|entry| Clip {
+            title: entry
+                .path()
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replace(['_', '-'], " "),
+            path: entry.path().to_string_lossy().into_owned(),
+        })
+        .collect();
+    list.sort_by(|first, second| {
+        first
+            .title
+            .to_lowercase()
+            .cmp(&second.title.to_lowercase())
+            .then(first.path.cmp(&second.path))
+    });
+    list
+}
+
+fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+#[tauri::command]
+fn board(state: State<'_, Shared>) -> BoardData {
+    let engine = state.lock().unwrap();
+    let settings = engine.settings.clone();
+    let route = engine.route.clone();
+    drop(engine);
+    BoardData {
+        platform: std::env::consts::OS,
+        clips: clips(&settings.folder),
+        settings,
+        route,
+    }
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn devices() -> Result<Devices, String> {
+    fn entries(kind: &str) -> Result<Vec<Device>, String> {
+        Ok(audio::list(kind)?
+            .iter()
+            .filter_map(|entry| {
+                let id = entry["name"].as_str()?;
+                if [MIC, MIX].contains(&id) || id.ends_with(".monitor") {
+                    return None;
+                }
+                Some(Device {
+                    id: id.into(),
+                    label: entry["description"].as_str().unwrap_or(id).into(),
+                })
+            })
+            .collect())
+    }
+    Ok(Devices {
+        inputs: entries("sources")?,
+        outputs: entries("sinks")?,
+    })
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn devices() -> Result<Devices, String> {
+    Ok(Devices {
+        inputs: Vec::new(),
+        outputs: windows_audio::devices()?
+            .into_iter()
+            .map(|(id, label)| Device { id, label })
+            .collect(),
+    })
+}
+
+#[tauri::command]
+async fn choose_folder(app: AppHandle) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Choose clip folder")
+            .blocking_pick_folder()
+            .and_then(|path| path.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn desktop_arg(value: &str) -> String {
+    format!(
+        "\"{}\"",
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('`', "\\`")
+            .replace('$', "\\$")
+            .replace('%', "%%")
+    )
+}
+
+#[cfg(not(windows))]
+fn configure_startup(enabled: bool) -> Result<(), String> {
+    let directory = dirs::config_dir()
+        .ok_or("Could not locate your configuration folder.")?
+        .join("autostart");
+    let path = directory.join(format!("{APP_ID}.desktop"));
+    if enabled {
+        let executable = match std::env::var_os("APPIMAGE") {
+            Some(path) => PathBuf::from(path),
+            None => std::env::current_exe().map_err(|error| error.to_string())?,
+        };
+        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        fs::write(
+            path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=MicMash\nExec={} --tray\nIcon=micmash\n",
+                desktop_arg(&executable.to_string_lossy())
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+    } else if path.exists() {
+        fs::remove_file(path).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn configure_startup(enabled: bool) -> Result<(), String> {
+    use std::{os::windows::process::CommandExt, process::Command};
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let name = "LinuxSoundboard";
+    let mut command = Command::new("reg");
+    command.creation_flags(0x08000000);
+    if enabled {
+        let path = std::env::current_exe().map_err(|error| error.to_string())?;
+        let value = format!(r#""{}" --tray"#, path.display());
+        command.args(["add", key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"]);
+    } else {
+        command.args(["delete", key, "/v", name, "/f"]);
+    }
+    let status = command.status().map_err(|error| error.to_string())?;
+    if status.success() || !enabled {
+        Ok(())
+    } else {
+        Err("Could not configure Windows startup.".into())
+    }
+}
+
+#[tauri::command]
+fn save_settings(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    settings: Settings,
+) -> Result<(), String> {
+    let mut engine = state.lock().unwrap();
+    if settings.folder != engine.settings.folder && !Path::new(&settings.folder).is_dir() {
+        return Err("Choose an existing folder.".to_owned());
+    }
+    if settings.startup != engine.settings.startup {
+        configure_startup(settings.startup)?;
+    }
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+    fs::write(&engine.settings_path, bytes).map_err(|error| error.to_string())?;
+    log::info!(
+        "Settings saved: join clip={:?}, volume={}, passthrough={}, cleanup={}, effects bypass={}",
+        settings.join_clip,
+        settings.volume,
+        settings.passthrough,
+        settings.noise,
+        settings.effects.bypass
+    );
+    engine.settings = settings;
+    engine.sync_audio();
+    let _ = app.emit("audio-route", &engine.route);
+    Ok(())
+}
+
+#[tauri::command]
+fn connect_shortcuts(app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            process::{Command, Stdio},
+        };
+        let mut engine = state.lock().unwrap();
+        if let Some(mut old) = engine.shortcut_session.take() {
+            audio::stop_child(&mut old);
+        }
+        if engine.settings.shortcuts.is_empty() {
+            return Ok(());
+        }
+        let mut child = Command::new("python3")
+            .args(["-u", "-c", include_str!("shortcut_portal.py")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let data = serde_json::to_string(&engine.settings.shortcuts).map_err(|e| e.to_string())?;
+        writeln!(child.stdin.as_mut().unwrap(), "{data}").map_err(|e| e.to_string())?;
+        let output = child.stdout.take().unwrap();
+        engine.shortcut_session = Some(child);
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) {
+                    log::debug!("Desktop shortcut: {message}");
+                    let _ = app.emit("desktop-shortcut", message);
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_shortcuts(
+    state: State<'_, Shared>,
+    shortcuts: BTreeMap<String, serde_json::Value>,
+) -> Result<(), String> {
+    let mut engine = state.lock().unwrap();
+    let mut settings = engine.settings.clone();
+    settings.shortcuts = shortcuts;
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+    fs::write(&engine.settings_path, bytes).map_err(|error| error.to_string())?;
+    engine.settings = settings;
+    Ok(())
+}
+
+#[tauri::command]
+fn save_clip_volume(state: State<'_, Shared>, path: String, volume: u8) -> Result<(), String> {
+    let mut engine = state.lock().unwrap();
+    let mut settings = engine.settings.clone();
+    if volume == 100 {
+        settings.clip_volumes.remove(&path);
+    } else {
+        settings.clip_volumes.insert(path, volume.min(200));
+    }
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+    fs::write(&engine.settings_path, bytes).map_err(|error| error.to_string())?;
+    engine.settings = settings;
+    Ok(())
+}
+
+#[tauri::command]
+fn save_mic_profile(
+    state: State<'_, Shared>,
+    name: String,
+    profile: Option<MicProfile>,
+) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 48 {
+        return Err("Enter a profile name with 1 to 48 characters.".to_owned());
+    }
+    let mut engine = state.lock().unwrap();
+    let mut settings = engine.settings.clone();
+    if let Some(profile) = profile {
+        settings.mic_profiles.insert(name.to_owned(), profile);
+    } else {
+        settings.mic_profiles.remove(name);
+    }
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+    fs::write(&engine.settings_path, bytes).map_err(|error| error.to_string())?;
+    engine.settings = settings;
+    Ok(())
+}
+
+#[tauri::command]
+fn audio_share_sources() -> Result<Vec<share::Source>, String> {
+    share::sources()
+}
+
+#[tauri::command]
+fn set_audio_share(state: State<'_, Shared>, selection: String, volume: u8) -> Result<(), String> {
+    let mut engine = state.lock().unwrap();
+    log::info!("Sharing selection={selection:?}, volume={volume}");
+    engine.share_bus.sync(&selection, volume.min(200))?;
+    engine.share_volume = volume.min(200);
+    engine.share_selection = selection;
+    Ok(())
+}
+
+#[tauri::command]
+fn monitor_mic(app: AppHandle, state: State<'_, Shared>, enabled: bool) {
+    if cfg!(windows) {
+        return;
+    }
+    let mut engine = state.lock().unwrap();
+    let mic_on = engine.settings.passthrough;
+    engine.meter.enable(enabled);
+    engine.meter.sync(&app, mic_on);
+}
+
+#[tauri::command]
+fn stop(app: AppHandle, state: State<'_, Shared>) {
+    log::debug!("Stop playback requested");
+    state.lock().unwrap().stop();
+    let _ = app.emit("playback-status", "Ready");
+}
+
+#[tauri::command]
+fn play(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    path: String,
+    mode: Playback,
+    volume: u8,
+    monitor: bool,
+) -> Result<(), String> {
+    let mut engine = state.lock().unwrap();
+    let clip_volume = engine
+        .settings
+        .clip_volumes
+        .get(&path)
+        .copied()
+        .unwrap_or(100);
+    let volume = (u16::from(volume.min(200)) * u16::from(clip_volume.min(200)) + 50) / 100;
+    let path = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let folder = Path::new(&engine.settings.folder)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !path.starts_with(folder) || !path.is_file() || !supported(&path) {
+        return Err("That audio file is outside the clip folder.".to_owned());
+    }
+    #[cfg(not(windows))]
+    let output = if engine.settings.output.is_empty() {
+        audio::pactl(&["get-default-sink"]).unwrap_or_default()
+    } else {
+        engine.settings.output.clone()
+    };
+    #[cfg(not(windows))]
+    let destinations = audio::targets(mode, monitor, Some(&output))?;
+    #[cfg(windows)]
+    let destinations = {
+        let output = if engine.settings.output.is_empty() {
+            windows_audio::default_device()
+        } else {
+            Some(engine.settings.output.clone())
+        };
+        audio::cable_targets(
+            mode,
+            monitor,
+            output.as_deref(),
+            &engine.settings.send_output,
+        )?
+    };
+    engine.stop();
+    let generation = engine.generation;
+    let wave = engine.work.path().join("clip.wav");
+    let title = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .replace(['_', '-'], " ");
+    let child = audio::decode(&path, &wave, volume).map_err(|error| error.to_string())?;
+    engine.children.push(child);
+    drop(engine);
+
+    log::info!("Preparing clip={title:?}, gain={volume}%, destinations={destinations:?}");
+    let _ = app.emit("playback-status", format!("Preparing {title}…"));
+    std::thread::spawn(move || {
+        let shared = app.state::<Shared>();
+        loop {
+            let mut engine = shared.lock().unwrap();
+            if generation != engine.generation {
+                return;
+            }
+            match engine.children[0].try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    engine.children.clear();
+                    break;
+                }
+                Ok(None) => {}
+                _ => {
+                    engine.stop();
+                    log::error!("Clip decoding failed: {title}");
+                    let _ = app.emit("playback-status", "Clip decoding failed");
+                    return;
+                }
+            }
+            drop(engine);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        {
+            let mut engine = shared.lock().unwrap();
+            if generation != engine.generation {
+                return;
+            }
+            for device in destinations {
+                match audio::playback(&wave, &device) {
+                    Ok(child) => engine.children.push(child),
+                    Err(error) => {
+                        engine.stop();
+                        log::error!("Playback failed: {error}");
+                        let _ = app.emit("playback-status", error.to_string());
+                        return;
+                    }
+                }
+            }
+            let message = if mode == Playback::Preview {
+                "Previewing privately"
+            } else {
+                "Sending"
+            };
+            log::info!("{message}: {title}");
+            let _ = app.emit("playback-status", format!("{message} · {title}"));
+        }
+        let mut primary_failed = false;
+        loop {
+            let mut engine = shared.lock().unwrap();
+            if generation != engine.generation {
+                return;
+            }
+            let mut finished = true;
+            for (index, child) in engine.children.iter_mut().enumerate() {
+                match child.try_wait() {
+                    Ok(None) => finished = false,
+                    Ok(Some(status)) if index == 0 => primary_failed |= !status.success(),
+                    Err(_) if index == 0 => primary_failed = true,
+                    _ => {}
+                }
+            }
+            if finished {
+                engine.children.clear();
+                log::info!("Playback ended: {title}, output_failed={primary_failed}");
+                let _ = app.emit(
+                    "playback-status",
+                    if primary_failed {
+                        "Playback output unavailable"
+                    } else {
+                        "Ready"
+                    },
+                );
+                return;
+            }
+            drop(engine);
+            std::thread::sleep(Duration::from_millis(35));
+        }
+    });
+    Ok(())
+}
+
+fn show(app: &AppHandle) {
+    log::debug!("Showing window");
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn toggle_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+            let _ = window.hide();
+        } else {
+            show(app);
+        }
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    {
+        let args: Vec<_> = std::env::args_os().collect();
+        if args
+            .get(1)
+            .is_some_and(|argument| argument == "--play-windows")
+        {
+            let passed = args.get(2).zip(args.get(3)).and_then(|(path, device)| {
+                windows_audio::run_player(Path::new(path), device.to_str()?).ok()
+            });
+            std::process::exit(i32::from(passed.is_none()));
+        }
+    }
+    if let Err(e) = diagnostics::init() {
+        eprintln!("MicMash logging unavailable: {e}");
+    }
+    let exiting = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&exiting))
+        .expect("install SIGTERM handler");
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&exiting))
+        .expect("install SIGINT handler");
+    let background_exit = Arc::clone(&exiting);
+    let application = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let folder = app.path().app_config_dir()?;
+            fs::create_dir_all(&folder)?;
+            let settings_path = folder.join("settings.json");
+            let settings = fs::read(&settings_path)
+                .ok()
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or_default();
+            let settings: Settings = settings;
+            log::info!(
+                "Settings loaded: join clip={:?}, volume={}, mic passthrough={}, shortcuts={}",
+                settings.join_clip,
+                settings.volume,
+                settings.passthrough,
+                settings.shortcuts.len()
+            );
+            let start_hidden = settings
+                .start_in_tray
+                .unwrap_or_else(|| std::env::args().any(|arg| arg == "--tray"));
+            app.manage(Mutex::new(Engine {
+                settings,
+                settings_path,
+                work: tempfile::tempdir()?,
+                mixer: Mixer::default(),
+                meter: meter::Meter::default(),
+                #[cfg(target_os = "linux")]
+                shortcut_session: None,
+                share_selection: String::new(),
+                share_bus: Default::default(),
+                share_volume: 100,
+                generation: 0,
+                children: Vec::new(),
+                route: "Starting audio…".into(),
+            }));
+            let open = MenuItem::with_id(app, "open", "Show MicMash", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "stop", "Stop playback", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &stop, &quit])?;
+            let mut tray = TrayIconBuilder::with_id("soundboard")
+                .menu(&menu)
+                .tooltip("MicMash · click to show or hide")
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
+                        let app = tray.app_handle().clone();
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || toggle_window(&handle));
+                    }
+                })
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => show(app),
+                    "stop" => self::stop(app.clone(), app.state()),
+                    "quit" => app.exit(0),
+                    _ => {}
+                });
+            tray = tray.icon(tauri::image::Image::new(
+                include_bytes!("../icons/tray.rgba"),
+                32,
+                32,
+            ));
+            let tray_available = tray.build(app).is_ok();
+            if !tray_available || !start_hidden {
+                show(app.handle());
+            }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                #[cfg(target_os = "linux")]
+                let mut join = join_sound::Detector::default();
+                loop {
+                    if background_exit.load(Ordering::Acquire) {
+                        handle.exit(0);
+                        break;
+                    }
+                    let state = handle.state::<Shared>();
+                    {
+                        let mut engine = state.lock().unwrap();
+                        let previous = engine.route.clone();
+                        engine.sync_audio();
+                        let mic_on = engine.settings.passthrough;
+                        engine.meter.sync(&handle, mic_on);
+                        if !engine.share_selection.is_empty() {
+                            let selection = engine.share_selection.clone();
+                            let volume = engine.share_volume;
+                            let _ = engine.share_bus.sync(&selection, volume);
+                        }
+                        if previous != engine.route {
+                            log::info!("Audio route: {previous} -> {}", engine.route);
+                            let _ = handle.emit("audio-route", &engine.route);
+                        }
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        let clip = state.lock().unwrap().settings.join_clip.clone();
+                        if join.poll(&clip) {
+                            let (volume, monitor) = {
+                                let engine = state.lock().unwrap();
+                                if engine.settings.join_clip != clip {
+                                    continue;
+                                }
+                                (engine.settings.volume, engine.settings.monitor)
+                            };
+                            log::info!("Discord join sound requested: {clip:?}, volume={volume}%");
+                            if let Err(error) = play(
+                                handle.clone(),
+                                handle.state(),
+                                clip,
+                                Playback::Send,
+                                volume,
+                                monitor,
+                            ) {
+                                log::error!("Discord join sound failed: {error}");
+                                let _ = handle.emit("playback-status", error);
+                            }
+                        }
+                    }
+                    for _ in 0..30 {
+                        if background_exit.load(Ordering::Acquire) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                let hide_on_close = window
+                    .app_handle()
+                    .state::<Shared>()
+                    .lock()
+                    .unwrap()
+                    .settings
+                    .close_to_tray;
+                if hide_on_close && window.app_handle().tray_by_id("soundboard").is_some() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                let window = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    if window.app_handle().tray_by_id("soundboard").is_some()
+                        && window.is_minimized().unwrap_or(false)
+                    {
+                        let _ = window.hide();
+                    }
+                });
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            diagnostics::frontend_log,
+            diagnostics::open_debug_log,
+            board,
+            devices,
+            choose_folder,
+            save_settings,
+            connect_shortcuts,
+            save_shortcuts,
+            save_clip_volume,
+            monitor_mic,
+            audio_share_sources,
+            set_audio_share,
+            save_mic_profile,
+            play,
+            stop,
+        ])
+        .build(tauri::generate_context!())
+        .expect("could not initialize MicMash");
+    application.run(move |app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            log::info!("MicMash shutting down");
+            exiting.store(true, Ordering::Release);
+            if let Some(state) = app.try_state::<Shared>() {
+                let mut engine = state.lock().unwrap();
+                engine.stop();
+                engine.meter.stop();
+                if !engine.share_selection.is_empty() {
+                    engine.share_bus.stop();
+                }
+                engine.mixer.stop();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    #[test]
+    fn old_settings_keep_the_existing_library_and_default_to_close_to_tray() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"folder":"/music","noise":true}"#).unwrap();
+        assert_eq!(settings.folder, "/music");
+        assert!(settings.noise);
+        assert!(settings.close_to_tray);
+        assert_eq!(settings.start_in_tray, None);
+        assert!(settings.mic_profiles.is_empty());
+    }
+    #[test]
+    fn saved_profiles_round_trip_without_changing_active_settings() {
+        let mut settings = Settings::default();
+        let mut effects = mic::Effects::default();
+        effects.gate.enabled = true;
+        effects.gate.threshold = -47;
+        settings.mic_profiles.insert(
+            "Late stream".to_owned(),
+            MicProfile {
+                input: "usb_mic".into(),
+                passthrough: true,
+                noise: true,
+                effects,
+            },
+        );
+        let saved: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!saved.effects.gate.enabled);
+        assert_eq!(
+            saved.mic_profiles["Late stream"].effects.gate.threshold,
+            -47
+        );
+    }
+}
