@@ -13,8 +13,8 @@ A soundboard for Discord, games, and other PipeWire voice apps. Built with Rust,
 Download the amd64 AppImage from the [latest MicMash release](https://github.com/ImAsra/MicMash/releases/latest) for an x86-64 Linux system. In your file manager, enable **Allow executing file as program**, then double-click the AppImage. From a terminal in your download folder, you can also run:
 
 ~~~sh
-chmod +x MicMash_0.2.0_amd64.AppImage
-./MicMash_0.2.0_amd64.AppImage
+chmod +x MicMash_0.3.0_amd64.AppImage
+./MicMash_0.3.0_amd64.AppImage
 ~~~
 
 Use the filename of the version you downloaded. The AppImage uses the host audio stack and FFmpeg described below. To update manually, quit MicMash and launch the new AppImage. If you use start at login and changed the AppImage path, turn start at login off and back on in the new version.

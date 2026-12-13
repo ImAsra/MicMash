@@ -1,6 +1,6 @@
 {
   "productName": "MicMash",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "org.linuxsoundboard.app",
   "build": {
     "beforeDevCommand": "npm run dev",
