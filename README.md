@@ -49,6 +49,12 @@ Add the new release notes to src/changelog.ts and keep at least the two precedin
 
 On Linux, background shortcuts use the XDG GlobalShortcuts portal with Python 3, dbus-python, PyGObject, and libxkbcommon. Save a binding and approve the desktop shortcut request if prompted. The Shortcuts dialog shows the desktop-assigned triggers. On desktops without a compatible portal, shortcuts work in the focused MicMash window.
 
+## Voice changer
+
+In **Microphone → Voice changer**, load a factory voice or enable the changer and tune the pitch, formants, filters, and chorus. Select **Apply changes** to activate the sound. Mic filter bypass also bypasses the changer. Pitch shifting uses the Rubber Band LADSPA plugin. Chorus uses LSP LV2.
+
+Under **Save or share a voice**, name and save a voice to recall it on this device. **Copy voice preset** creates a portable code. Paste it on another device, choose **Import voice**, then apply or save it. Presets contain only voice settings.
+
 ## Signal monitoring on Linux
 
 Open **Signal** to see sample peak, RMS, digital headroom, and negotiated formats for the mic input, MicMash virtual microphone, and default speaker output. Hardware PCM details appear when ALSA exposes them. The meters operate while the panel is open. Unity bypass applies zero mic gain and a copy-only filter graph. Set the virtual mix rate from 8,000 to 192,000 Hz and adjust PipeWire mic resampler quality from 0 to 14. Changing the mix rate reconnects the virtual devices. The desktop graph, hardware, and Discord can use other rates.

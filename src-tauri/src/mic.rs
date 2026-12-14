@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub struct Effects {
     pub bypass: bool,
     pub gain: i16,
+    pub voice: Voice,
     pub cleanup: Cleanup,
     pub low_cut: Cut,
     pub eq: Eq,
@@ -24,6 +25,20 @@ macro_rules! controls {
         }
     };
 }
+
+controls!(Voice {
+    enabled: bool = false,
+    pitch: i16 = 0,
+    cents: i16 = 0,
+    preserve: bool = true,
+    highpass: u16 = 20,
+    lowpass: u16 = 18000,
+    resonance: u16 = 1200,
+    emphasis: i16 = 0,
+    chorus: u8 = 0,
+    rate: f32 = 0.8,
+    depth: f32 = 5.0
+});
 
 controls!(Cleanup {
     sensitivity: u8 = 35,
@@ -159,6 +174,51 @@ impl Effects {
                             band.hz.clamp(40, 16000),
                             band.q.clamp(0.2, 8.0),
                             band.gain.clamp(-18, 18)
+                        ),
+                    ));
+                }
+            }
+            let v = &self.voice;
+            if v.enabled {
+                if v.pitch != 0 || v.cents != 0 {
+                    nodes.push(Node { name: "voice_pitch", input: "Input", output: "Output", body: format!(
+                        r#"{{ type = ladspa name = voice_pitch plugin = ladspa-rubberband label = rubberband-pitchshifter-mono control = {{ "Semitones" = {} "Cents" = {} "Formant Preserving" = {} "Wet-Dry Mix" = 0 }} }}"#,
+                        v.pitch.clamp(-12,12), v.cents.clamp(-100,100), u8::from(v.preserve)) });
+                }
+                if v.highpass > 20 {
+                    nodes.push(builtin(
+                        "voice_highpass",
+                        "bq_highpass",
+                        &format!("Freq = {} Q = 0.707", v.highpass.clamp(20, 2000)),
+                    ));
+                }
+                if v.lowpass < 18000 {
+                    nodes.push(builtin(
+                        "voice_lowpass",
+                        "bq_lowpass",
+                        &format!("Freq = {} Q = 0.707", v.lowpass.clamp(300, 18000)),
+                    ));
+                }
+                if v.emphasis != 0 {
+                    nodes.push(builtin(
+                        "voice_resonance",
+                        "bq_peaking",
+                        &format!(
+                            "Freq = {} Gain = {} Q = 1.8",
+                            v.resonance.clamp(100, 5000),
+                            v.emphasis.clamp(-15, 15)
+                        ),
+                    ));
+                }
+                if v.chorus > 0 {
+                    nodes.push(lv2(
+                        "voice_chorus",
+                        "chorus_mono",
+                        &format!(
+                            "rate = {} depth = {} dry = 0 wet = 1 drywet = {}",
+                            v.rate.clamp(0.1, 10.0),
+                            v.depth.clamp(0.1, 15.0),
+                            v.chorus.min(100)
                         ),
                     ));
                 }
@@ -304,6 +364,7 @@ impl Effects {
         self.gain != 0
             || !self.bypass
                 && (noise
+                    || self.voice.enabled
                     || self.low_cut.enabled
                     || self.eq.enabled
                     || self.gate.enabled
@@ -526,6 +587,12 @@ mod tests {
             );
         }
         let mut effects = Effects::default();
+        effects.voice = Voice {
+            enabled: true,
+            pitch: 4,
+            chorus: 35,
+            ..Voice::default()
+        };
         effects.gain = -3;
         effects.low_cut.enabled = true;
         effects.eq.enabled = true;

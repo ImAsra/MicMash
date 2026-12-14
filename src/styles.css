@@ -226,3 +226,9 @@ dialog:has(#dependency-title) details { margin-top: 16px; }
 
 .release-status { color:var(--muted); font-size:11px; }
 .release-status span { display:block; white-space:normal; max-width:19em; }
+
+.voice-editor { margin-block: 16px; }
+.voice-editor > label, .voice-editor details > label { display: flex; align-items: center; gap: 10px; margin-block: 12px; }
+.voice-controls { display: grid; grid-template-columns: repeat(auto-fit,minmax(210px,1fr)); gap: 12px 24px; }
+.voice-editor details { margin-top: 12px; }
+.voice-editor textarea { width: min(100%,36rem); }

@@ -30,6 +30,14 @@ mod linux {
             packages: ["lsp-plugins-lv2", "lsp-plugins-lv2", "lsp-plugins-lv2"],
         },
         Requirement {
+            tools: &["Voice pitch shifter"],
+            packages: [
+                "rubberband-ladspa",
+                "rubberband-ladspa",
+                "rubberband-ladspa",
+            ],
+        },
+        Requirement {
             tools: &["RNNoise LADSPA"],
             packages: [
                 "noise-suppression-for-voice",
@@ -167,6 +175,7 @@ mod linux {
         inspect(&release, Path::new("/run/ostree-booted").exists(), |tool| {
             match tool {
             "LSP LV2 effects" => plugin("LV2_PATH", "lv2", "lsp-plugins.lv2/manifest.ttl"),
+            "Voice pitch shifter" => plugin("LADSPA_PATH", "ladspa", "ladspa-rubberband.so"),
             "RNNoise LADSPA" => plugin("LADSPA_PATH", "ladspa", "librnnoise_ladspa.so"),
             "Shortcut runtime" => {
                 match super::host_python().args(["-c", "import dbus, gi, ctypes; from gi.repository import GLib; ctypes.CDLL('libxkbcommon.so.0')"]).output() {

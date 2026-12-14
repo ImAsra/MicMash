@@ -2,8 +2,12 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { invoke } from './debug'
 import { listen } from '@tauri-apps/api/event'
 
+import { VoiceEditor } from './voice-editor'
+import { neutral, type Voice } from './voice-presets'
+
 type Band = { hz: number; gain: number; q: number }
 export type Effects = {
+  voice: Voice
   bypass: boolean
   gain: number
   cleanup: { sensitivity: number; grace: number; retro: number; dry: number }
@@ -15,6 +19,7 @@ export type Effects = {
   limiter: { enabled: boolean; ceiling: number; attack: number; release: number; lookahead: number }
 }
 export const defaultEffects: Effects = {
+  voice: neutral,
   bypass: false,
   gain: 0,
   cleanup: { sensitivity: 35, grace: 250, retro: 40, dry: 0 },
@@ -169,6 +174,7 @@ export function Microphone({ value, save, profiles, writeProfile, demo = false, 
       <p>Speak to watch the processed mic level. Drag the cutoff, then apply changes to quiet sounds below it.</p>
     </section>
     {message && <p className="mic-message" role="status">{message}</p>}
+    <VoiceEditor voice={fx.voice ?? neutral} change={voice => update('voice',voice)} />
     <div className="effect-grid">
       <Effect name="Noise cleanup" description="Reduce room and keyboard noise with RNNoise." enabled={form.noise} toggle={noise => setForm({ ...form, noise })}>
         {range('cleanup', 'sensitivity', { label: 'Voice detection', min: 0, max: 99, unit: '%' })}
