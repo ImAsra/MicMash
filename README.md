@@ -27,7 +27,7 @@ You need a Rust toolchain, Node.js 22.18 or newer, npm, GTK 3 and WebKitGTK 4.1 
 bash install.sh
 ```
 
-This builds the app with npm and Cargo and adds an application-menu entry for your user. For development, run `npm ci` and then `npm run tauri dev`.
+This builds the app with npm and Cargo and adds an application-menu entry for your user. For development, run `npm ci` and then `npm run tauri:dev`.
 
 ## Build an AppImage
 
