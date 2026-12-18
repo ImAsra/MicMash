@@ -7,15 +7,16 @@ mod diagnostics;
 mod join_sound;
 mod meter;
 mod mic;
+mod rack;
 mod share;
 #[cfg(target_os = "linux")]
 mod signals;
 #[cfg(windows)]
 mod windows_audio;
 
+use audio::{Mixer, Playback};
 #[cfg(not(windows))]
 use audio::{MIC, MIX};
-use audio::{Mixer, Playback};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -23,15 +24,15 @@ use std::{
     path::{Path, PathBuf},
     process::Child,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
     time::Duration,
 };
 use tauri::{
-    AppHandle, Emitter, Manager, State, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
 use walkdir::WalkDir;
@@ -125,7 +126,22 @@ struct BoardData {
     route: String,
 }
 
+struct ClipJob {
+    children: Vec<Child>,
+    path: String,
+    mode: &'static str,
+    status: String,
+}
+impl Drop for ClipJob {
+    fn drop(&mut self) {
+        for child in &mut self.children {
+            audio::stop_child(child);
+        }
+    }
+}
+
 struct Engine {
+    preview: Option<(MicProfile, String)>,
     settings: Settings,
     settings_path: PathBuf,
     work: tempfile::TempDir,
@@ -137,55 +153,80 @@ struct Engine {
     share_bus: share::Bus,
     share_volume: u8,
     route: String,
-    generation: u64,
-    children: Vec<Child>,
+    jobs: BTreeMap<u64, ClipJob>,
+    next_id: u64,
 }
 
 impl Engine {
     fn stop(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        for mut child in self.children.drain(..) {
-            audio::stop_child(&mut child);
-        }
+        self.jobs.clear();
+    }
+
+    fn playback_status(&self, app: &AppHandle, error: Option<&str>) {
+        let active: BTreeMap<_, _> = self
+            .jobs
+            .values()
+            .map(|job| (&job.path, job.mode))
+            .collect();
+        let _ = app.emit("active-clips", active);
+        let status = error
+            .or_else(|| {
+                self.jobs
+                    .values()
+                    .next_back()
+                    .map(|job| job.status.as_str())
+            })
+            .unwrap_or("Ready");
+        let _ = app.emit("playback-status", status);
     }
 
     #[cfg(not(windows))]
     fn sync_audio(&mut self) {
         let result = (|| {
+            let preview = self.preview.as_ref();
+            let (source, noise, effects) = match preview {
+                Some((draft, _)) => (&draft.input, draft.noise, &draft.effects),
+                None => (
+                    &self.settings.input,
+                    self.settings.noise,
+                    &self.settings.effects,
+                ),
+            };
             let inputs = audio::list("sources")?;
             let acceptable = |name: &str| name != MIC && !name.ends_with(".monitor");
             let default = audio::pactl(&["get-default-source"])?;
-            let selected = if self.settings.input.is_empty() && !acceptable(&default) {
+            let selected = if source.is_empty() && !acceptable(&default) {
                 inputs
                     .iter()
                     .filter_map(|entry| entry["name"].as_str())
                     .find(|name| acceptable(name))
                     .unwrap_or_default()
-            } else if self.settings.input.is_empty() {
+            } else if source.is_empty() {
                 &default
             } else {
-                &self.settings.input
+                source
             };
-            let input = self
-                .settings
-                .passthrough
+            let input = (preview.is_some() || self.settings.passthrough)
                 .then_some(selected)
                 .filter(|name| {
                     acceptable(name) && inputs.iter().any(|entry| entry["name"] == *name)
                 });
             let status = self.mixer.sync(
                 input,
-                self.settings.noise,
-                &self.settings.effects,
+                noise,
+                effects,
                 self.work.path(),
                 self.settings.output_rate,
                 self.settings.resample_quality,
+                preview.map(|(_, sink)| sink.as_str()),
             )?;
-            Ok::<_, String>(if self.settings.passthrough && input.is_none() {
-                "Mic unavailable".to_owned()
-            } else {
-                status.to_owned()
-            })
+            Ok::<_, String>(
+                if (preview.is_some() || self.settings.passthrough) && input.is_none() {
+                    "Mic unavailable".to_owned()
+                } else {
+                    status.to_owned()
+                },
+            )
         })();
         self.route = result.unwrap_or_else(|error| format!("Audio unavailable: {error}"));
     }
@@ -416,6 +457,7 @@ fn save_settings(
     #[cfg(target_os = "linux")]
     if changed {
         engine.stop();
+        engine.playback_status(&app, None);
         engine.share_bus.stop();
         if let Err(error) = engine.mixer.ensure(settings.output_rate) {
             engine.sync_audio();
@@ -548,12 +590,71 @@ fn set_audio_share(state: State<'_, Shared>, selection: String, volume: u8) -> R
 }
 
 #[tauri::command]
+fn rack_editor(state: State<'_, Shared>, id: String, native: bool) -> Result<(), String> {
+    state.lock().unwrap().mixer.rack.edit(&id, native)
+}
+#[tauri::command]
+fn snapshot_voice_plugins(
+    state: State<'_, Shared>,
+    slots: Vec<rack::Slot>,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    state.lock().unwrap().mixer.rack.snapshot(&slots, &ids)
+}
+#[tauri::command]
+fn save_rack_state(state: State<'_, Shared>) -> Result<(), String> {
+    state.lock().unwrap().mixer.rack.save()
+}
+
+#[tauri::command]
+fn preview_voice(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    draft: Option<MicProfile>,
+    destination: Option<String>,
+    start: bool,
+) -> Result<(), String> {
+    let mut engine = state.lock().unwrap();
+    match draft {
+        Some(profile) if start => {
+            let output = destination.unwrap_or_default();
+            if output == audio::MIX
+                || !audio::list("sinks")?.iter().any(|sink| {
+                    sink["name"] == output
+                        && sink["properties"]["device.id"].is_string()
+                        && sink["properties"]["node.virtual"] != "true"
+                })
+            {
+                return Err("Select a physical headphone output first.".into());
+            }
+            engine.mixer.stop_input();
+            engine.preview = Some((profile, output));
+        }
+        Some(profile) => {
+            let Some((draft, _)) = &mut engine.preview else {
+                return Ok(());
+            };
+            *draft = profile;
+        }
+        None => {
+            if engine.preview.take().is_none() {
+                return Ok(());
+            }
+            engine.mixer.stop_input();
+        }
+    }
+    engine.sync_audio();
+    let _ = app.emit("audio-route", &engine.route);
+    Ok(())
+}
+
+#[tauri::command]
 fn monitor_mic(app: AppHandle, state: State<'_, Shared>, enabled: bool) {
     if cfg!(windows) {
         return;
     }
     let mut engine = state.lock().unwrap();
-    let mic_on = engine.settings.passthrough;
+    let mic_on = engine.preview.is_some() || engine.settings.passthrough;
     engine.meter.enable(enabled);
     engine.meter.sync(&app, mic_on);
 }
@@ -561,8 +662,9 @@ fn monitor_mic(app: AppHandle, state: State<'_, Shared>, enabled: bool) {
 #[tauri::command]
 fn stop(app: AppHandle, state: State<'_, Shared>) {
     log::debug!("Stop playback requested");
-    state.lock().unwrap().stop();
-    let _ = app.emit("playback-status", "Ready");
+    let mut engine = state.lock().unwrap();
+    engine.stop();
+    engine.playback_status(&app, None);
 }
 
 #[tauri::command]
@@ -613,9 +715,13 @@ fn play(
             &engine.settings.send_output,
         )?
     };
-    engine.stop();
-    let generation = engine.generation;
-    let wave = engine.work.path().join("clip.wav");
+    engine.next_id += 1;
+    let id = engine.next_id;
+    let wave = tempfile::Builder::new()
+        .suffix(".wav")
+        .tempfile_in(engine.work.path())
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
     let title = path
         .file_stem()
         .unwrap_or_default()
@@ -623,88 +729,73 @@ fn play(
         .replace(['_', '-'], " ");
     let child = audio::decode(&path, &wave, volume, engine.settings.output_rate)
         .map_err(|error| error.to_string())?;
-    engine.children.push(child);
+    engine.jobs.insert(
+        id,
+        ClipJob {
+            children: vec![child],
+            path: path.to_string_lossy().into_owned(),
+            mode: if mode == Playback::Preview {
+                "preview"
+            } else {
+                "send"
+            },
+            status: format!("Preparing {title}…"),
+        },
+    );
+    engine.playback_status(&app, None);
     drop(engine);
-
     log::info!("Preparing clip={title:?}, gain={volume}%, destinations={destinations:?}");
-    let _ = app.emit("playback-status", format!("Preparing {title}…"));
     std::thread::spawn(move || {
         let shared = app.state::<Shared>();
+        let mut decoding = true;
         loop {
             let mut engine = shared.lock().unwrap();
-            if generation != engine.generation {
+            let Some(job) = engine.jobs.get_mut(&id) else {
                 return;
-            }
-            match engine.children[0].try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    engine.children.clear();
-                    break;
-                }
-                Ok(None) => {}
-                _ => {
-                    engine.stop();
-                    log::error!("Clip decoding failed: {title}");
-                    let _ = app.emit("playback-status", "Clip decoding failed");
-                    return;
+            };
+            let mut done = true;
+            let mut failed = false;
+            for child in &mut job.children {
+                match child.try_wait() {
+                    Ok(None) => done = false,
+                    Ok(Some(status)) => failed |= !status.success(),
+                    Err(_) => failed = true,
                 }
             }
-            drop(engine);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        {
-            let mut engine = shared.lock().unwrap();
-            if generation != engine.generation {
+            if failed || (done && !decoding) {
+                let error = failed.then_some(if decoding {
+                    "Clip decoding failed"
+                } else {
+                    "Playback output unavailable"
+                });
+                engine.jobs.remove(&id);
+                engine.playback_status(&app, error);
+                log::info!("Playback ended: {title}, error={error:?}");
                 return;
             }
-            for device in destinations {
-                match audio::playback(&wave, &device) {
-                    Ok(child) => engine.children.push(child),
-                    Err(error) => {
-                        engine.stop();
-                        log::error!("Playback failed: {error}");
-                        let _ = app.emit("playback-status", error.to_string());
-                        return;
+            if done {
+                decoding = false;
+                job.children.clear();
+                for device in &destinations {
+                    match audio::playback(&wave, device) {
+                        Ok(child) => job.children.push(child),
+                        Err(error) => {
+                            engine.jobs.remove(&id);
+                            engine.playback_status(&app, Some(&error.to_string()));
+                            return;
+                        }
                     }
                 }
-            }
-            let message = if mode == Playback::Preview {
-                "Previewing privately"
-            } else {
-                "Sending"
-            };
-            log::info!("{message}: {title}");
-            let _ = app.emit("playback-status", format!("{message} · {title}"));
-        }
-        let mut primary_failed = false;
-        loop {
-            let mut engine = shared.lock().unwrap();
-            if generation != engine.generation {
-                return;
-            }
-            let mut finished = true;
-            for (index, child) in engine.children.iter_mut().enumerate() {
-                match child.try_wait() {
-                    Ok(None) => finished = false,
-                    Ok(Some(status)) if index == 0 => primary_failed |= !status.success(),
-                    Err(_) if index == 0 => primary_failed = true,
-                    _ => {}
-                }
-            }
-            if finished {
-                engine.children.clear();
-                log::info!("Playback ended: {title}, output_failed={primary_failed}");
-                let _ = app.emit(
-                    "playback-status",
-                    if primary_failed {
-                        "Playback output unavailable"
-                    } else {
-                        "Ready"
-                    },
-                );
-                return;
+                let action = if mode == Playback::Preview {
+                    "Previewing privately"
+                } else {
+                    "Sending"
+                };
+                job.status = format!("{action} · {title}");
+                engine.playback_status(&app, None);
             }
             drop(engine);
-            std::thread::sleep(Duration::from_millis(35));
+            std::thread::sleep(Duration::from_millis(30));
         }
     });
     Ok(())
@@ -809,6 +900,7 @@ fn main() {
             #[cfg(target_os = "linux")]
             app.manage(Mutex::new(signals::Meters::default()));
             app.manage(Mutex::new(Engine {
+                preview: None,
                 settings,
                 settings_path,
                 work: tempfile::tempdir()?,
@@ -819,8 +911,8 @@ fn main() {
                 share_selection: String::new(),
                 share_bus: Default::default(),
                 share_volume: 100,
-                generation: 0,
-                children: Vec::new(),
+                jobs: BTreeMap::new(),
+                next_id: 0,
                 route: "Starting audio…".into(),
             }));
             let open = MenuItem::with_id(app, "open", "Show MicMash", true, None::<&str>)?;
@@ -874,7 +966,7 @@ fn main() {
                         let mut engine = state.lock().unwrap();
                         let previous = engine.route.clone();
                         engine.sync_audio();
-                        let mic_on = engine.settings.passthrough;
+                        let mic_on = engine.preview.is_some() || engine.settings.passthrough;
                         engine.meter.sync(&handle, mic_on);
                         if !engine.share_selection.is_empty() {
                             let selection = engine.share_selection.clone();
@@ -964,6 +1056,14 @@ fn main() {
             connect_shortcuts,
             save_shortcuts,
             save_clip_volume,
+            rack::plugin_folder,
+            rack::plugin_bundles,
+            rack::scan_bundle,
+            rack_editor,
+            save_rack_state,
+            snapshot_voice_plugins,
+            rack::restore_voice_plugins,
+            preview_voice,
             monitor_mic,
             audio_share_sources,
             set_audio_share,
@@ -1026,5 +1126,84 @@ mod settings_tests {
             saved.mic_profiles["Late stream"].effects.gate.threshold,
             -47
         );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a live PipeWire session"]
+fn repeated_clip_jobs_overlap_and_stop_together() {
+    struct Sink(String);
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            let _ = audio::pactl(&["unload-module", self.0.trim()]);
+        }
+    }
+    let name = format!("micmash_overlap_{}", std::process::id());
+    let _sink = Sink(
+        audio::pactl(&[
+            "load-module",
+            "module-null-sink",
+            &format!("sink_name={name}"),
+        ])
+        .unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let tone = dir.path().join("clip.wav");
+    assert!(std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=4"
+        ])
+        .arg(&tone)
+        .status()
+        .unwrap()
+        .success());
+    let mut jobs = BTreeMap::new();
+    for id in 0..2 {
+        let wave = dir.path().join(format!("{id}.wav"));
+        assert!(audio::decode(&tone, &wave, 100, 48000)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success());
+        jobs.insert(
+            id,
+            ClipJob {
+                children: vec![audio::playback(&wave, &name).unwrap()],
+                path: tone.display().to_string(),
+                mode: "send",
+                status: String::new(),
+            },
+        );
+    }
+    let sinks = audio::pactl(&["list", "short", "sinks"]).unwrap();
+    let index = sinks
+        .lines()
+        .find(|line| line.split_whitespace().nth(1) == Some(&name))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let streams = || {
+        audio::pactl(&["list", "short", "sink-inputs"])
+            .unwrap()
+            .lines()
+            .filter(|line| line.split_whitespace().nth(1) == Some(index))
+            .count()
+    };
+    for expected in [2, 0] {
+        for _ in 0..30 {
+            if streams() == expected {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(streams(), expected);
+        jobs.clear();
     }
 }

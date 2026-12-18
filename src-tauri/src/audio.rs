@@ -75,6 +75,7 @@ pub fn stop_child(child: &mut Child) {
 
 #[derive(Default)]
 pub struct Mixer {
+    pub rack: crate::rack::Rack,
     modules: Vec<String>,
     filtered: Option<Child>,
     route: Option<String>,
@@ -138,9 +139,21 @@ impl Mixer {
         directory: &Path,
         rate: u32,
         quality: u8,
+        monitor: Option<&str>,
     ) -> Result<&'static str, String> {
         self.ensure(rate)?;
-        let desired = mic.map(|name| effects.configuration_at_rate(name, cleanup, rate, quality));
+        let destination = monitor.unwrap_or(MIX);
+        let desired = mic
+            .map(|name| effects.configuration_at_rate(name, cleanup, rate, quality, destination));
+        let slots = if mic.is_some() && !effects.bypass {
+            effects.rack.as_slice()
+        } else {
+            &[]
+        };
+        if let Err(error) = self.rack.sync(slots) {
+            self.stop_input();
+            return Err(error);
+        }
         let filter_exited = self
             .filtered
             .as_mut()
@@ -176,12 +189,19 @@ impl Mixer {
                     current.contains("linux_soundboard_noise_output:")
                         && lines
                             .peek()
-                            .is_some_and(|next| next.contains("linux_soundboard_mix:")),
+                            .is_some_and(|next| next.contains(&format!("{destination}:"))),
                 )
             })
             .any(|linked| linked);
-            return Ok(if !ready {
+            let rack_ready = slots.is_empty()
+                || (text.contains("|-> MicMash_Rack:audio-in1")
+                    && text.contains("|-> linux_soundboard_rack_return:input_MONO"));
+            return Ok(if !rack_ready {
+                "Connecting plugin rack…"
+            } else if !ready {
                 "Mic effects unavailable"
+            } else if monitor.is_some() {
+                "Monitoring · chat mic muted"
             } else if effects.bypass && effects.gain == 0 {
                 "Dry mic + clips"
             } else if effects.enabled(cleanup) {
@@ -197,7 +217,7 @@ impl Mixer {
         })
     }
 
-    fn stop_input(&mut self) {
+    pub fn stop_input(&mut self) {
         if let Some(mut filter) = self.filtered.take() {
             stop_child(&mut filter);
         }
@@ -206,6 +226,7 @@ impl Mixer {
 
     pub fn stop(&mut self) {
         self.stop_input();
+        self.rack.stop();
         self.rate = None;
         for module in self.modules.drain(..).rev() {
             let _ = pactl(&["unload-module", &module]);
