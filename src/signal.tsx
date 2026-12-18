@@ -45,7 +45,7 @@ export function Signal({ rate, quality, dry, route, demo, applyRate, applyDry }:
     try { await action() } catch (e) {setSaveError(String(e))} finally {setBusy(false)}
   }
   const valid = Number.isInteger(Number(picked)) && Number(picked)>=8000 && Number(picked)<=192000
-  return <section className="signal-page"><h1>Signal</h1>
+  return <section className="signal-page"><h2>Signal</h2>
     <div className="signal-settings"><section className="signal-card"><h2>Mic path</h2><p>{route}</p>
       <button className="secondary" aria-pressed={dry} disabled={busy} onClick={() => void apply(applyDry)}>{dry ? 'Disable unity bypass' : 'Use unity bypass'}</button>
       <small>Bypasses mic effects and sets gain to 0 dB. Your filter settings are preserved.</small></section>

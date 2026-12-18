@@ -6,6 +6,7 @@ pub struct Effects {
     pub bypass: bool,
     pub gain: i16,
     pub voice: Voice,
+    pub rack: Vec<crate::rack::Slot>,
     pub cleanup: Cleanup,
     pub low_cut: Cut,
     pub eq: Eq,
@@ -384,9 +385,9 @@ impl Effects {
                 let g = &self.gate;
                 let threshold = g.threshold.clamp(-80, 0);
                 nodes.push(lv2(
-                "gate",
-                "gate_mono",
-                &format!(
+                    "gate",
+                    "gate_mono",
+                    &format!(
                     "gh = {} gt = {} ht = {} gz = 0.9 hz = 0.9 at = {} hold = {} rt = {} gr = {}",
                     u8::from(g.hysteresis > 0),
                     db(threshold),
@@ -396,7 +397,7 @@ impl Effects {
                     g.release.min(2000),
                     db(g.reduction.clamp(-70, -6))
                 ),
-            ));
+                ));
             }
             if self.compressor.enabled {
                 let c = &self.compressor;
@@ -454,6 +455,43 @@ impl Effects {
         quality: u8,
         destination: &str,
     ) -> String {
+        if !self.bypass && !self.rack.is_empty() {
+            let mut before = self.clone();
+            before.rack.clear();
+            before.limiter.enabled = false;
+            before.gain = 0;
+            let after = Self {
+                gain: self.gain,
+                limiter: self.limiter.clone(),
+                ..Self::default()
+            };
+            let send = before
+                .configuration_at_rate(source, noise, output_rate, quality, "rack-send")
+                .replace(
+                    "linux_soundboard_noise_output",
+                    "linux_soundboard_rack_send",
+                )
+                .replace("target.object = \"rack-send\"", "node.autoconnect = false");
+            let receive = after
+                .configuration_at_rate("rack-return", false, output_rate, quality, destination)
+                .replace(
+                    "linux_soundboard_noise_input",
+                    "linux_soundboard_rack_return",
+                )
+                .replace(
+                    "target.object = \"rack-return\"",
+                    "node.autoconnect = false",
+                )
+                .replace("node.passive = true", "node.passive = false");
+            let module = receive
+                .find("{ name = libpipewire-module-filter-chain")
+                .unwrap();
+            return format!(
+                "{}\n{}",
+                send.trim_end().trim_end_matches(']'),
+                &receive[module..]
+            );
+        }
         let nodes = self.nodes(noise);
         let mut links = nodes
             .windows(2)
@@ -514,6 +552,7 @@ outputs = [ "{}:{}" ]"#,
         self.gain != 0
             || !self.bypass
                 && (noise
+                    || !self.rack.is_empty()
                     || self.voice.enabled
                     || self.low_cut.enabled
                     || self.eq.enabled
@@ -535,14 +574,12 @@ mod tests {
         assert!(!config.contains("audio.rate ="));
         assert_eq!(config.matches("resample.quality = 10").count(), 2);
         fx.gain = 6;
-        assert!(
-            fx.configuration_at_rate("mic", false, 96000, 4, crate::audio::MIX)
-                .contains("audio.rate = 96000")
-        );
-        assert!(
-            fx.configuration_at_rate("mic", true, 96000, 4, crate::audio::MIX)
-                .contains("audio.rate = 48000")
-        );
+        assert!(fx
+            .configuration_at_rate("mic", false, 96000, 4, crate::audio::MIX)
+            .contains("audio.rate = 96000"));
+        assert!(fx
+            .configuration_at_rate("mic", true, 96000, 4, crate::audio::MIX)
+            .contains("audio.rate = 48000"));
     }
     #[test]
     fn processing_is_serial_and_outputs_into_the_mix() {
@@ -562,11 +599,9 @@ mod tests {
     fn bypass_defaults_work_without_any_plugins() {
         let effects = Effects::default();
         assert!(!effects.enabled(false));
-        assert!(
-            effects
-                .configuration("test.mic", false)
-                .contains("label = copy")
-        );
+        assert!(effects
+            .configuration("test.mic", false)
+            .contains("label = copy"));
     }
     #[test]
     fn bypass_omits_filters_but_keeps_output_gain_independent() {
@@ -585,19 +620,15 @@ mod tests {
         assert!(!config.contains("type = ladspa"));
         assert!(effects.enabled(true));
         effects.gain = 0;
-        assert!(
-            effects
-                .configuration("test.mic", true)
-                .contains("label = copy")
-        );
+        assert!(effects
+            .configuration("test.mic", true)
+            .contains("label = copy"));
         assert!(!effects.enabled(true));
         effects.bypass = false;
         assert!(effects.enabled(true));
-        assert!(
-            effects
-                .configuration("test.mic", true)
-                .contains("noise_suppressor_mono")
-        );
+        assert!(effects
+            .configuration("test.mic", true)
+            .contains("noise_suppressor_mono"));
     }
 
     #[test]
@@ -770,6 +801,49 @@ mod tests {
     }
 
     fn capture_probe(gain: Option<i16>, voice: Option<Voice>) -> Vec<f32> {
+        run_probe(gain, voice, vec![], None)
+    }
+
+    #[test]
+    #[ignore = "requires Carla, JACK, RNNoise VST3 and LV2"]
+    fn plugin_rack_passes_audio() {
+        let rack = serde_json::from_value(serde_json::json!([
+            {"id":"11111111-1111-1111-1111-111111111111","path":"/usr/lib/vst3/rnnoise.vst3","name":"RNNoise","maker":"werman","label":"RNNoise suppression for voice","uid":908024558,"mix":0,"bypass":false},
+            {"id":"22222222-2222-2222-2222-222222222222","path":"/usr/lib/lv2/rnnoise_mono.lv2","name":"RNNoise","maker":"werman","label":"rnnoise_mono.lv2/https://github.com/werman/noise-suppression-for-voice#mono","uid":0,"mix":0,"bypass":false}
+        ])).unwrap();
+        let samples = run_probe(Some(0), Some(Voice::default()), rack, None);
+        assert!(samples.iter().any(|s| s.abs() > 0.01), "rack is silent");
+    }
+
+    #[test]
+    #[ignore = "requires PipeWire and FFmpeg"]
+    fn measure_low_eq() {
+        let measure = |gain| {
+            let samples = run_probe(Some(0), None, vec![], Some(gain));
+            [160., 1000., 4200.].map(|hz| {
+                let mut re = 0.0f64;
+                let mut im = 0.0f64;
+                for (i, sample) in samples[24000..48000].iter().enumerate() {
+                    let phase = std::f64::consts::TAU * hz * i as f64 / 48000.;
+                    re += *sample as f64 * phase.cos();
+                    im += *sample as f64 * phase.sin();
+                }
+                re.hypot(im)
+            })
+        };
+        let flat = measure(0);
+        let boosted = measure(18);
+        let db = [0,1,2].map(|i| 20. * (boosted[i]/flat[i]).log10());
+        eprintln!("Low EQ +18 dB measured at 160, 1000, 4200 Hz: {db:?}");
+        assert!((db[0]-18.).abs()<1. && db[1].abs()<2. && db[2].abs()<1.);
+    }
+
+    fn run_probe(
+        gain: Option<i16>,
+        voice: Option<Voice>,
+        rack: Vec<crate::rack::Slot>,
+        low_gain: Option<i16>,
+    ) -> Vec<f32> {
         use std::{
             process::{Child, Command, Stdio},
             time::Duration,
@@ -847,11 +921,21 @@ mod tests {
                 ..Default::default()
             };
         }
+        if let Some(level) = low_gain {
+            effects = Effects::default();
+            effects.eq.enabled = true;
+            effects.eq.bands[0].gain = level as _;
+        }
+        let mut host = crate::rack::Rack::default();
+        let testing_rack = !rack.is_empty();
+        effects.rack = rack;
+        host.sync(&effects.rack).unwrap();
         let config = effects
             .configuration_at_rate(&source, gain.is_none(), 48000, 4, &target)
-            .replace(
+            .replacen(
                 "capture.props = {",
                 "capture.props = { stream.capture.sink = true",
+                1,
             )
             .replace("linux_soundboard_noise_", &filter_name);
         assert!(
@@ -881,25 +965,33 @@ mod tests {
                 if gain.is_none() {
                     return vec![];
                 }
+                if testing_rack
+                    && !(links.contains("|-> MicMash_Rack:audio-in1")
+                        && links.contains("|-> MicMash_Rack:audio-in2")
+                        && links.contains("|-> linux_soundboard_rack_return:input_MONO"))
+                {
+                    std::thread::sleep(Duration::from_millis(150));
+                    continue;
+                }
                 let tone = temp.path().join("tone.wav");
-                assert!(
-                    Command::new("ffmpeg")
-                        .args([
-                            "-nostdin",
-                            "-v",
-                            "error",
-                            "-f",
-                            "lavfi",
-                            "-i",
-                            "sine=frequency=226:sample_rate=48000:duration=1,apad=pad_dur=1",
-                            "-ac",
-                            "2"
-                        ])
-                        .arg(&tone)
-                        .status()
-                        .unwrap()
-                        .success()
-                );
+                assert!(Command::new("ffmpeg")
+                    .args([
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        if low_gain.is_some() {
+                            "aevalsrc=0.03*(sin(2*PI*160*t)+sin(2*PI*1000*t)+sin(2*PI*4200*t)):s=48000:d=1,apad=pad_dur=1"
+                        } else { "sine=frequency=226:sample_rate=48000:duration=1,apad=pad_dur=1" },
+                        "-ac",
+                        "2"
+                    ])
+                    .arg(&tone)
+                    .status()
+                    .unwrap()
+                    .success());
                 let capture = Command::new("timeout")
                     .args([
                         "3.5",
@@ -917,14 +1009,12 @@ mod tests {
                 let recording =
                     std::thread::spawn(move || capture.wait_with_output().unwrap().stdout);
                 std::thread::sleep(Duration::from_millis(250));
-                assert!(
-                    Command::new("paplay")
-                        .arg(format!("--device={source}"))
-                        .arg(&tone)
-                        .status()
-                        .unwrap()
-                        .success()
-                );
+                assert!(Command::new("paplay")
+                    .arg(format!("--device={source}"))
+                    .arg(&tone)
+                    .status()
+                    .unwrap()
+                    .success());
                 return recording
                     .join()
                     .unwrap()

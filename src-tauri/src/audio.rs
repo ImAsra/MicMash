@@ -75,6 +75,7 @@ pub fn stop_child(child: &mut Child) {
 
 #[derive(Default)]
 pub struct Mixer {
+    pub rack: crate::rack::Rack,
     modules: Vec<String>,
     filtered: Option<Child>,
     route: Option<String>,
@@ -144,6 +145,15 @@ impl Mixer {
         let destination = monitor.unwrap_or(MIX);
         let desired = mic
             .map(|name| effects.configuration_at_rate(name, cleanup, rate, quality, destination));
+        let slots = if mic.is_some() && !effects.bypass {
+            effects.rack.as_slice()
+        } else {
+            &[]
+        };
+        if let Err(error) = self.rack.sync(slots) {
+            self.stop_input();
+            return Err(error);
+        }
         let filter_exited = self
             .filtered
             .as_mut()
@@ -183,7 +193,12 @@ impl Mixer {
                 )
             })
             .any(|linked| linked);
-            return Ok(if !ready {
+            let rack_ready = slots.is_empty()
+                || (text.contains("|-> MicMash_Rack:audio-in1")
+                    && text.contains("|-> linux_soundboard_rack_return:input_MONO"));
+            return Ok(if !rack_ready {
+                "Connecting plugin rack…"
+            } else if !ready {
                 "Mic effects unavailable"
             } else if monitor.is_some() {
                 "Monitoring · chat mic muted"
@@ -211,6 +226,7 @@ impl Mixer {
 
     pub fn stop(&mut self) {
         self.stop_input();
+        self.rack.stop();
         self.rate = None;
         for module in self.modules.drain(..).rev() {
             let _ = pactl(&["unload-module", &module]);

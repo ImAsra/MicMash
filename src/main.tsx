@@ -276,7 +276,7 @@ function App() {
   const [data, setData] = useState(demo ? demoBoard : initial)
   const [query, setQuery] = useState('')
   const [monitoring, setMonitoring] = useState(false)
-  const [tab, setTab] = useState<'library' | 'microphone' | 'sharing' | 'signal'>('library')
+  const [tab, setTab] = useState<'library' | 'microphone' | 'sharing' | 'voice'>('library')
   useEffect(() => { debug('Opened tab: ' + tab) }, [tab])
   const [theme, setTheme] = useState<Theme>(() => storedTheme(localStorage.getItem('soundboard-theme')))
   useEffect(() => {
@@ -311,7 +311,7 @@ function App() {
   useEffect(() => { readArtwork().then(setArtwork).catch(e => setStatus(String(e))) }, [])
   const [menuPath, setMenuPath] = useState<string>()
   const menuRef = useRef<HTMLDivElement>(null)
-  const [active, setActive] = useState<{ path: string; mode: Mode }>()
+  const [active, setActive] = useState<Record<string, Mode>>({})
   const [volume, setVolume] = useState(initial.settings.volume)
   const [monitor, setMonitor] = useState(initial.settings.monitor)
   const visible = useMemo(() => filterClips(data.clips, query), [data.clips, query])
@@ -329,9 +329,9 @@ function App() {
     if (demo) return
     const unsubscribe = [
       listen<string>('audio-route', event => setData(previous => ({ ...previous, route: event.payload }))),
+      listen<Record<string, Mode>>('active-clips', event => setActive(event.payload)),
       listen<string>('playback-status', event => {
         setStatus(event.payload)
-        if (!/^(Sending|Previewing|Preparing)/.test(event.payload)) setActive(undefined)
       }),
     ]
     return () => { unsubscribe.forEach(unlisten => void unlisten.then(dispose => dispose())) }
@@ -349,18 +349,18 @@ function App() {
 
   async function play(clip: Clip, mode: Mode) {
     setMenuPath(undefined)
-    setActive({ path: clip.path, mode })
+    if (demo) setActive(previous => ({...previous, [clip.path]:mode}))
     try {
       if (demo) {
         setStatus(mode === 'preview' ? `Previewing privately · ${clip.title}` : `Sending · ${clip.title}`)
         return
       }
       await invoke('play', { path: clip.path, mode, volume, monitor })
-    } catch (error) { setStatus(String(error)); setActive(undefined) }
+    } catch (error) { setStatus(String(error)) }
   }
   function stop() {
     if (!demo) void invoke('stop').catch(error => setStatus(String(error)))
-    setActive(undefined)
+    setActive({})
     setStatus('Ready')
   }
   async function save(form: Settings) {
@@ -377,7 +377,7 @@ function App() {
   }
   const receiveShortcut = useRef((path: string) => {})
   receiveShortcut.current = path => {
-    if (document.hasFocus() && (dependencies || guide || settings || shortcuts || editor)) return
+    if (document.hasFocus() && (dependencies || guide || settings || shortcuts || editor || document.querySelector(".rack dialog[open]"))) return
     const clip = data.clips.find(item => item.path === path && data.settings.shortcuts[path])
     if (clip) triggerClip(clip, true)
   }
@@ -395,7 +395,7 @@ function App() {
     return () => { disposed = true; void listening.then(off => off()) }
   }, [data.platform])
   function shortcut(event: KeyboardEvent) {
-    if (dependencies || guide || settings || shortcuts || editor) return
+    if (dependencies || guide || settings || shortcuts || editor || document.querySelector(".rack dialog[open]")) return
     if (event.key === 'Escape') {
       if (menuPath) {
         menuRef.current?.previousElementSibling instanceof HTMLElement && menuRef.current.previousElementSibling.focus()
@@ -441,6 +441,7 @@ function App() {
   async function saveMic(value: MicSettings) {
     await save({ ...data.settings, ...value })
   }
+  const micPage = tab === 'microphone' || tab === 'voice'
   const routeReady = data.route === 'Mic + clips' || data.route === 'Dry mic + clips' || (data.route === 'Mic cleanup on' || data.route === 'Mic effects on') || data.route === 'Clips only'
   const folder = data.settings.folder.split('/').filter(Boolean).at(-1)
 
@@ -450,11 +451,12 @@ function App() {
       <nav className="app-nav" aria-label="MicMash pages">
         <button aria-current={tab === 'library' ? 'page' : undefined} onClick={() => setTab('library')}>Library</button>
         {data.platform !== 'windows' && <button aria-current={tab === 'microphone' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('microphone') }}>Microphone</button>}
+        {data.platform === 'linux' && <button aria-current={tab === 'voice' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('voice') }}>Voice changer</button>}
         {data.platform === 'linux' && <button aria-current={tab === 'sharing' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('sharing') }}>Audio sharing</button>}
-        {data.platform === 'linux' && <button aria-current={tab === 'signal' ? 'page' : undefined} onClick={() => {setMenuPath(undefined); setTab('signal')}}>Signal</button>}
+
       </nav>
       <div className="app-actions">
-        {monitoring && tab !== 'microphone' && <button className="secondary" onClick={() => setTab('microphone')}>Monitoring · chat mic muted</button>}
+        {monitoring && tab !== 'microphone' && tab !== 'voice' && <button className="secondary" onClick={() => setTab('microphone')}>Monitoring · chat mic muted</button>}
         <span className={`route ${routeReady ? 'route-ready' : ''}`} title={data.route}><i />{data.route.startsWith('Audio unavailable') ? 'Audio unavailable' : data.route}</span>
         <button className="secondary" onClick={() => setShortcuts(true)}><Icon name="keys" />Shortcuts</button>
         <button className="secondary settings-button" onClick={() => setSettings(true)}><Icon name="settings" />Settings</button>
@@ -462,10 +464,11 @@ function App() {
     </header>
     <main>
       {data.platform === 'linux' && <div hidden={tab !== 'sharing'}><AudioShare /></div>}
-      {data.platform === 'linux' && (tab === 'microphone' || monitoring) && <div hidden={tab !== 'microphone'}><Microphone active={tab === 'microphone'} monitoring={monitoring} setMonitoring={setMonitoring} value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /></div>}
-      {tab === 'signal' ? <Signal rate={data.settings.outputRate} quality={data.settings.resampleQuality} route={data.route} dry={data.settings.effects.bypass && data.settings.effects.gain === 0} demo={demo}
+      {data.platform === 'linux' && (micPage || monitoring) && <div hidden={!micPage}><Microphone voicePage={tab === 'voice'} active={micPage} monitoring={monitoring} setMonitoring={setMonitoring} value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /></div>}
+      {tab === 'microphone' && <Signal rate={data.settings.outputRate} quality={data.settings.resampleQuality} route={data.route} dry={data.settings.effects.bypass && data.settings.effects.gain === 0} demo={demo}
         applyRate={(outputRate,resampleQuality) => save({...data.settings, outputRate, resampleQuality})}
-        applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:!(data.settings.effects.bypass && data.settings.effects.gain === 0),gain:0}})} /> : tab === 'sharing' || tab === 'microphone' ? null : <>
+        applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:!(data.settings.effects.bypass && data.settings.effects.gain === 0),gain:0}})} />}
+      {tab === 'library' && <>
       <div className="library-heading">
         <div><h1>Sound library</h1><p>{folder ? `${folder} · ${data.clips.length} clips` : 'Choose a folder to load your clips.'}</p></div>
         <div className="library-actions">
@@ -483,7 +486,7 @@ function App() {
       {visible.length > 0 ? <div className="grid">
         {visible.map(clip => {
           const key = data.settings.shortcuts[clip.path]
-          const state = active?.path === clip.path ? active.mode : undefined
+          const state = active[clip.path]
           const menuOpen = menuPath === clip.path
           return <div className="clip-slot" key={clip.path}>
             <button type="button" className={`clip ${state ? 'clip-active' : ''}`}

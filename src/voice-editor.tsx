@@ -1,5 +1,7 @@
+import type { Slot } from './plugin-rack'
+import { invoke } from './debug'
 import { useState } from 'react'
-import { controls, decodePreset, encodePreset, factory, type Preset, type Voice } from './voice-presets'
+import { neutral, controls, decodePreset, encodePreset, factory, type Preset, type Voice } from './voice-presets'
 
 type Parameter = typeof controls[number][0]
 const groups: { title: string; keys: Parameter[] }[] = [
@@ -17,41 +19,70 @@ const requires: Partial<Record<Parameter, Parameter>> = {
 }
 
 const storage = 'micmash-voice-library-v1'
-function readLibrary(): Preset[] {
+type SavedVoice = Preset & { rack?: Slot[] }
+
+async function copyRack(slots: Slot[], saving: boolean, demo: boolean) {
+  const ids = slots.map(() => crypto.randomUUID())
+  if (slots.length && !demo) {
+    await invoke(saving ? 'snapshot_voice_plugins' : 'restore_voice_plugins', { slots, ids })
+  }
+  return slots.map((slot, i) => ({ ...slot, id: ids[i] }))
+}
+
+function readLibrary(): SavedVoice[] {
   try {
     const records: string[] = JSON.parse(localStorage.getItem(storage) ?? '[]')
-    return records.map(decodePreset)
+    return records.map(record => {
+      const parsed = JSON.parse(record)
+      return typeof parsed.preset === 'string'
+        ? { ...decodePreset(parsed.preset), rack: parsed.rack }
+        : decodePreset(record)
+    })
   } catch { return [] }
 }
 
-export function VoiceEditor({ voice, change }: { voice: Voice; change: (voice: Voice) => void }) {
+export function VoiceEditor({ voice, change, rack, demo }: { voice: Voice; rack: Slot[]; demo: boolean; change: (voice: Voice, slots?: Slot[]) => void }) {
   const [library, setLibrary] = useState(readLibrary)
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
   const all = [...factory, ...library]
 
-  function save() {
+  const [busy, setBusy] = useState(false)
+  async function save() {
+    setBusy(true)
     try {
-      const current = decodePreset(encodePreset({ name: name.trim(), voice }))
+      const preset = decodePreset(encodePreset({ name: name.trim(), voice }))
+      const current = { ...preset, rack: await copyRack(rack, true, demo) }
       const next = [...library.filter(p => p.name !== current.name), current]
-      localStorage.setItem(storage, JSON.stringify(next.map(encodePreset)))
+      localStorage.setItem(storage, JSON.stringify(next.map(p => JSON.stringify({ preset: encodePreset(p), rack: p.rack }))))
       setLibrary(next)
-      setMessage('Saved to My voices.')
+      setMessage('Voice and plugin chain saved to My voices.')
     } catch (error) { setMessage(String(error)) }
+    finally { setBusy(false) }
   }
-  function load(preset: Preset) {
-    change(preset.voice)
-    setName(preset.name)
-    setMessage('Voice loaded. Apply changes to hear it.')
+  async function load(preset: SavedVoice) {
+    setBusy(true)
+    try {
+      const slots = preset.rack && await copyRack(preset.rack, false, demo)
+      change(preset.voice, slots)
+      setName(preset.name)
+      setMessage('Voice loaded. Apply changes to hear it.')
+    } catch (error) { setMessage(String(error)) }
+    finally { setBusy(false) }
   }
   return <section className="effect voice-editor">
     <div className="effect-heading"><div><h2>Voice changer</h2><p>Shape your microphone sound. Apply changes to send it into the mix.</p></div>
       <label className="toggle"><input aria-label="Enable voice changer" type="checkbox" checked={voice.enabled} onChange={e => change({ ...voice, enabled: e.target.checked })}/><span /></label>
     </div>
-    <label>Load voice <select value="" onChange={e => load(all[Number(e.target.value)])}>
+    <label>Load voice <select disabled={busy} value="" onChange={e => {
+      if (e.target.value !== 'normal') return load(all[Number(e.target.value)])
+      change({ ...neutral, enabled: true })
+      setName('')
+      setMessage('Voice controls reset. Your plugins are unchanged.')
+    }}>
       <option value="" disabled>Choose a preset</option>
-      <optgroup label="Factory voices">{factory.map((p,i) => <option value={i} key={p.name}>{p.name}</option>)}</optgroup>
+      <optgroup label="Factory voices"><option value="normal">Normal (reset voice)</option>{factory.map((p,i) => <option value={i} key={p.name}>{p.name}</option>)}</optgroup>
       <optgroup label="My voices">{library.map((p,i) => <option value={factory.length+i} key={p.name}>{p.name}</option>)}</optgroup>
     </select></label>
     {voice.enabled && <>
@@ -82,7 +113,8 @@ export function VoiceEditor({ voice, change }: { voice: Voice; change: (voice: V
     </>}
     <details><summary>Save or share a voice</summary>
       <label>Preset name <input maxLength={64} value={name} onChange={e => setName(e.target.value)}/></label>
-      <button className="secondary" disabled={!name.trim()} onClick={save}>{library.some(p => p.name === name.trim()) ? 'Update saved voice' : 'Save voice'}</button>
+      <button className="secondary" disabled={busy || !name.trim()} onClick={save}>{library.some(p => p.name === name.trim()) ? 'Update saved voice' : 'Save voice'}</button>
+      <p>Saved voices include plugin settings on this device. Share codes include built-in effects only.</p>
       <label>Share code <textarea maxLength={8192} rows={4} value={code} placeholder="Paste a MicMash voice preset here" onChange={e => setCode(e.target.value)}/></label>
       <button className="secondary" onClick={async () => {
         const text = encodePreset({ name: name.trim() || 'Custom voice', voice })

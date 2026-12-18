@@ -241,3 +241,13 @@ dialog:has(#dependency-title) details { margin-top: 16px; }
 .mic-title { flex-wrap:wrap; gap:10px; }
 .monitor-output { display:grid; gap:4px; font-size:12px; color:var(--muted); margin-left:auto; }
 .monitor-output select { max-width:220px; }
+.rack { margin-block: 16px; }
+.rack-slot, .rack-tools { display:flex; flex-wrap:wrap; gap:9px; align-items:center; padding:12px 0; }
+.rack-slot { border-top:1px solid var(--line); }
+.rack-slot > div { flex:1 1 190px; overflow-wrap:anywhere; cursor:grab; }
+.rack-slot .mic-slider { width:125px; }
+.rack-tools input { flex:1; min-width:140px; }
+.rack-results { display:grid; gap:6px; max-height:46vh; overflow:auto; }
+.rack-results button { display:flex; justify-content:space-between; text-align:left; overflow-wrap:anywhere; }
+.rack-results small { color:var(--muted); }
+.rack dialog { width:min(660px,94vw); overflow-wrap:anywhere; }

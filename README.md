@@ -40,7 +40,7 @@ Add the new release notes to src/changelog.ts and keep at least the two precedin
 ## Use
 
 - In **Settings**, choose a clip folder and optionally choose your input and headphone devices. Subfolders are scanned.
-- Select **MicMash** in your voice app. Click anywhere on a clip card to send it into that virtual mic. Right-click a card and choose **Preview privately** to play only through your local output. The keyboard context menu also works with **Shift+F10**. **Hear sent clips** controls whether you also monitor clips you send.
+- Select **MicMash** in your voice app. Click a card to send it into the virtual mic. Clips overlap, including repeated plays of the same card. **Stop all clip audio** stops them together. Right-click a card and choose **Preview privately** to play only through your local output. The keyboard context menu also works with **Shift+F10**. **Hear sent clips** controls whether you also monitor clips you send.
 - In **Shortcuts**, assign your own keys or key combinations to clips. Shortcuts work while the app has focus, and **Esc** stops playback.
 - In **Microphone**, select the input, drag the cutoff in the Input sensitivity bar, and watch the live post-effects peak level on that same bar. Save named profiles to recall settings for different rooms or calls. The chain supports low cut, RNNoise, three parametric EQ bands, de-esser, gate, compressor, output gain, and limiter. Changes take effect when you click **Apply changes**. Enable **Bypass mic filters** for dry mic passthrough while keeping the saved effect settings. Output gain still applies, and 0 dB leaves the level unchanged. Clip playback bypasses the mic chain and uses floating-point audio after decoding. Discord's **Studio** profile lets the combined input bypass Discord's effects too.
 - On Linux, **Share audio** sends a currently playing app or **Entire system** into the outgoing mix while keeping its normal local playback. Start playback first so an app appears. Entire system shares eligible playback streams and excludes Discord, soundboard playback, and internal audio routes to avoid feedback. Shared audio bypasses mic effects. Sharing starts off after each launch.
@@ -51,7 +51,7 @@ On Linux, background shortcuts use the XDG GlobalShortcuts portal with Python 3,
 
 ## Voice changer
 
-In **Microphone → Voice changer**, load a factory voice or enable the changer and tune the pitch, formants, filters, and chorus. Select **Apply changes** to activate the sound. Mic filter bypass also bypasses the changer. Pitch shifting uses the Rubber Band LADSPA plugin. Chorus uses LSP LV2. Automatic pitch correction uses the x42 FAT1 LV2 plugin. On Arch, install `rubberband-ladspa`, `lsp-plugins-lv2`, and `x42-plugins-lv2`.
+In **Voice changer**, load a factory voice or enable the changer and tune the pitch, formants, filters, and chorus. Select **Apply changes** to activate the sound. Mic filter bypass also bypasses the changer. Pitch shifting uses the Rubber Band LADSPA plugin. Chorus uses LSP LV2. Automatic pitch correction uses the x42 FAT1 LV2 plugin. On Arch, install `rubberband-ladspa`, `lsp-plugins-lv2`, and `x42-plugins-lv2`.
 
 Select your headphones and choose **Monitor voice** to audition unsaved edits. During monitoring the processed mic feeds the selected output only. Apps capturing the physical mic directly can still hear it. Use **Apply changes** to save the settings you like, then **Stop monitoring** to return the saved mic setup to chat.
 
@@ -59,9 +59,15 @@ Try Android for ring modulation, Hard tune for pitch correction, or Cathedral fo
 
 Under **Save or share a voice**, name and save a voice to recall it on this device. **Copy voice preset** creates a portable code. Paste it on another device, choose **Import voice**, then apply or save it. Presets contain only voice settings.
 
+### Custom Linux plugins
+
+Install Carla and the PipeWire JACK provider (on Arch, `sudo pacman -S --needed carla pipewire-jack`). Open **Voice changer → Add plugin**. Search standard VST3 and LV2 folders or choose **Add folder** to include your own trusted plugin bundles. Select a bundle to discover its mono and stereo audio effects. Plugins run in a separate process with your user permissions.
+
+Drag effects into order or use the arrows. Start **Monitor voice** or apply your changes to load the rack. **Editor** opens the plugin interface when available and **Parameters** opens Carla’s controls. Save editor settings before changing order. Mic profiles store rack order, bypass and mix. Plugin state files are local to the device and shared by profiles referencing the same rack slots. **Save voice** snapshots the active VST3 and LV2 settings along with plugin order, mix and bypass. Apply or monitor a new chain before saving. Loading a saved voice restores a separate working copy, even when two voices use the same plugin. Apply changes to send it to chat. Factory voices, old presets and share codes change only built-in voice controls. Plugin snapshots stay on this device.
+
 ## Signal monitoring on Linux
 
-Open **Signal** to see sample peak, RMS, digital headroom, and negotiated formats for the mic input, MicMash virtual microphone, and default speaker output. Hardware PCM details appear when ALSA exposes them. The meters operate while the panel is open. Unity bypass applies zero mic gain and a copy-only filter graph. Set the virtual mix rate from 8,000 to 192,000 Hz and adjust PipeWire mic resampler quality from 0 to 14. Changing the mix rate reconnects the virtual devices. The desktop graph, hardware, and Discord can use other rates.
+Open **Microphone** and scroll to **Signal** to see sample peak, RMS, digital headroom, and negotiated formats for the mic input, MicMash virtual microphone, and default speaker output. Hardware PCM details appear when ALSA exposes them. The meters operate while the panel is open. Unity bypass applies zero mic gain and a copy-only filter graph. Set the virtual mix rate from 8,000 to 192,000 Hz and adjust PipeWire mic resampler quality from 0 to 14. Changing the mix rate reconnects the virtual devices. The desktop graph, hardware, and Discord can use other rates.
 
 ## Troubleshooting audio sharing
 

@@ -2,11 +2,13 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { invoke } from './debug'
 import { listen } from '@tauri-apps/api/event'
 
+import { PluginRack, type Slot } from './plugin-rack'
 import { VoiceEditor } from './voice-editor'
 import { neutral, type Voice } from './voice-presets'
 
 type Band = { hz: number; gain: number; q: number }
 export type Effects = {
+  rack: Slot[]
   voice: Voice
   bypass: boolean
   gain: number
@@ -19,6 +21,7 @@ export type Effects = {
   limiter: { enabled: boolean; ceiling: number; attack: number; release: number; lookahead: number }
 }
 export const defaultEffects: Effects = {
+  rack: [],
   voice: neutral,
   bypass: false,
   gain: 0,
@@ -57,13 +60,17 @@ function Effect({ name, description, enabled, toggle, children }: {
 
 const scale = (db: number) => Math.min(100, Math.max(0, (db + 80) * 1.25))
 
-export function Microphone({ monitoring, setMonitoring, value, save, profiles, writeProfile, demo = false, active = true }: {
-  monitoring: boolean; setMonitoring: (on: boolean) => void
+export function Microphone({ voicePage, monitoring, setMonitoring, value, save, profiles, writeProfile, demo = false, active = true }: {
+  voicePage: boolean; monitoring: boolean; setMonitoring: (on: boolean) => void
   value: MicSettings; save: (value: MicSettings) => Promise<void>
   profiles: Record<string, MicSettings>; writeProfile: (name: string, value: MicSettings | null) => Promise<void>
   demo?: boolean; active?: boolean
 }) {
   const [form, setForm] = useState(value)
+  useEffect(() => {
+    setForm(previous => previous.effects.bypass === value.effects.bypass && previous.effects.gain === value.effects.gain
+      ? previous : { ...previous, effects: { ...previous.effects, bypass: value.effects.bypass, gain: value.effects.gain } })
+  }, [value.effects.bypass, value.effects.gain])
   const [devices, setDevices] = useState<Device[]>([])
   const [outputs, setOutputs] = useState<Device[]>([])
   const [destination, setDestination] = useState('')
@@ -150,7 +157,7 @@ export function Microphone({ monitoring, setMonitoring, value, save, profiles, w
   }
 
   return <div className="microphone">
-    <div className="library-heading mic-title"><div><h1>Microphone</h1><p>These controls apply to your voice before it mixes with clips.</p></div>
+    <div className="library-heading mic-title"><div><h1>{voicePage ? 'Voice changer' : 'Microphone'}</h1><p>{voicePage ? 'Monitor edits privately before applying them.' : 'These controls apply to your voice before it mixes with clips.'}</p></div>
       <label className="monitor-output">Headphones<select disabled={monitoring || switching} value={destination} onChange={event => setDestination(event.target.value)}>
         <option value="">Select output</option>
         {outputs.map(device => <option value={device.id} key={device.id}>{device.label}</option>)}
@@ -177,7 +184,7 @@ export function Microphone({ monitoring, setMonitoring, value, save, profiles, w
       <button className="secondary" disabled={!profileName.trim()} onClick={() => void saveProfile()}>{Object.hasOwn(profiles, profileName.trim()) ? 'Update profile' : 'Save profile'}</button>
       {profile && <button className="secondary" onClick={() => void removeProfile()}>Delete profile</button>}
     </section>
-    <section className="mic-overview">
+    {!voicePage && <section className="mic-overview">
       <div className="mic-overview-top">
         <label className="mic-device">Input device<select value={form.input} onChange={event => setForm({ ...form, input: event.target.value })}>
           <option value="">System default</option>
@@ -202,9 +209,13 @@ export function Microphone({ monitoring, setMonitoring, value, save, profiles, w
       </div>
       <div className="sensitivity-labels"><span>Below cutoff</span><strong>{fx.bypass ? 'Gate bypassed' : fx.gate.enabled ? `Cutoff ${fx.gate.threshold} dBFS` : 'Gate off'}</strong><span>Above cutoff</span></div>
       <p>Speak to watch the processed mic level. Drag the cutoff, then apply changes to quiet sounds below it.</p>
-    </section>
+    </section>}
     {message && <p className="mic-message" role="status">{message}</p>}
-    <VoiceEditor voice={fx.voice ?? neutral} change={voice => update('voice',voice)} />
+    {voicePage && fx.bypass && <p className="bypass-info">Mic filters are bypassed. <button className="secondary" onClick={() => update('bypass', false)}>Enable processing</button></p>}
+    {voicePage ? <><PluginRack slots={fx.rack ?? []} change={rack => update('rack',rack)} demo={demo} /><VoiceEditor demo={demo} rack={fx.rack ?? []} voice={fx.voice ?? neutral} change={(voice, slots) => {
+      update('voice', voice)
+      if (slots) update('rack', slots)
+    }} /></> : <>
     <div className="effect-grid">
       <Effect name="Noise cleanup" description="Reduce room and keyboard noise with RNNoise." enabled={form.noise} toggle={noise => setForm({ ...form, noise })}>
         {range('cleanup', 'sensitivity', { label: 'Voice detection', min: 0, max: 99, unit: '%' })}
@@ -264,6 +275,6 @@ export function Microphone({ monitoring, setMonitoring, value, save, profiles, w
         <div className="effect-controls"><Slider label="Output gain" min={-24} max={18} unit="dB" value={fx.gain} set={value => update('gain', value)} /></div>
       </section>
     </div>
-    <button className="secondary reset-effects" onClick={() => setForm({ ...form, effects: defaultEffects, noise: false })}>Reset mic effects</button>
+    <button className="secondary reset-effects" onClick={() => setForm({ ...form, effects: defaultEffects, noise: false })}>Reset mic effects</button></>}
   </div>
 }
