@@ -122,7 +122,7 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
           {form.joinClip && !clips.some(clip => clip.path === form.joinClip) && <option value={form.joinClip}>Clip unavailable</option>}
           {clips.map(clip => <option key={clip.path} value={clip.path}>{clip.title}</option>)}
         </select>
-        <small>Plays when Discord starts using the MicMash microphone. A mic test can trigger it too.</small>
+        <small>Plays when Discord starts using the MicMash microphone. Quick reconnects are ignored. A mic test can trigger it too.</small>
       </>}
       <label htmlFor="output">Headphones</label>
       <select id="output" value={form.output} onChange={event => update('output', event.target.value)}>{options(devices.outputs, form.output)}</select>
