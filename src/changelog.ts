@@ -1,4 +1,14 @@
 export const releases = [
+  { version: '0.5.0', changes: [
+    'Build voices with 23 sliders, ten factory voices and a Normal reset that keeps your plugins intact.',
+    'Monitor your voice privately through headphones before sending it to chat.',
+    'Load native Linux VST3 and LV2 effects from standard or custom folders and reorder up to 16 plugins.',
+    'Save independent plugin settings with each voice. Share codes include built-in effects only.',
+    'Layer clips, including repeated plays of the same card, and stop them together.',
+    'Find Signal at the bottom of Microphone. Voice changer now has its own tab.',
+    'Automatic updates are off by default. Check for updates in Settings or opt in there.',
+    'Restarting MicMash during an existing Discord call no longer replays your join sound.',
+  ] },
   { version: '0.4.2', changes: [
     'Check for signed AppImage updates from Settings and see when an update is ready to use.',
     'Read the release changelog in Settings, including while offline.',
