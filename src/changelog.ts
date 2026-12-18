@@ -1,4 +1,9 @@
 export const releases = [
+  { version: '0.5.2', changes: [
+    'Discord replacing its microphone stream mid-call no longer triggers another join sound.',
+    'MicMash waits for two consecutive checks without Discord capture before it can play the join sound again.',
+    'Connecting or disconnecting audio devices pauses join sounds for 20 seconds while audio routing settles. Quick rejoins may be silent.',
+  ] },
   { version: '0.5.1', changes: [
     'Check for updates now shows the available version and waits for your approval before downloading.',
     'Expand What’s new in Settings to read the upcoming changelog before installing.',
