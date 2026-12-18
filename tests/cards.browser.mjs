@@ -239,6 +239,25 @@ try {
   await evaluate('document.querySelector(".release-notes summary").click()')
   await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Check for updates").click()')
   assert.ok(await evaluate('document.querySelector("dialog").textContent.includes("In-app updates require the Linux AppImage.")'))
+  await evaluate(`window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+    if (cmd === "check_update") return { status:"available", version:"9.9.9", notes:"## Changes\\n- **New feature**" }
+    if (cmd === "install_update") {
+      window.installs = (window.installs || 0) + 1
+      window.requestedVersion = args.version
+      throw Error("Test download failed")
+    }
+  }}`)
+  await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Check for updates").click()')
+  assert.equal(await evaluate('window.installs || 0'), 0)
+  assert.ok(await evaluate('document.querySelector("dialog").textContent.includes("v9.9.9 is available")'))
+  await evaluate('document.querySelector(".update-preview summary").click()')
+  assert.equal(await evaluate('document.querySelector(".update-preview[open] strong").textContent'), 'New feature')
+  assert.equal(await evaluate('window.installs || 0'), 0)
+  await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Update & restart").click()')
+  assert.equal(await evaluate('window.installs'), 1)
+  assert.equal(await evaluate('window.requestedVersion'), '9.9.9')
+  assert.ok(await evaluate('document.querySelector("dialog").textContent.includes("Test download failed")'))
+  await evaluate('delete window.__TAURI_INTERNALS__')
   await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Discord setup guide").click()')
   assert.equal(await evaluate('document.querySelector("#discord-guide-title").textContent'), 'Set up Discord')
   await evaluate('document.querySelector("[aria-labelledby=discord-guide-title] .icon-button").click()')
@@ -267,7 +286,8 @@ try {
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       invoke: async command => {
-        if (command === 'auto_update') { window.updateChecks = (window.updateChecks || 0) + 1; return { status: 'current' } }
+        if (command === 'check_update') { window.updateChecks = (window.updateChecks || 0) + 1; return { status: 'available', version: '9.9.9' } }
+        if (command === 'install_update') window.installs = (window.installs || 0) + 1
         if (command === 'check_dependencies') return {
           system: 'Ubuntu', optional: [], missing: window.testToolsInstalled ? [] : ['ffmpeg'],
           command: window.testToolsInstalled ? null : 'sudo apt install ffmpeg'
@@ -287,6 +307,8 @@ try {
   for (let i=0; i<50 && await evaluate('!!document.querySelector("#install-command")'); i++) await delay(50)
   assert.ok(await evaluate('document.querySelector("dialog[open]").textContent.includes("All required runtime tools are installed.")'))
   assert.equal(await evaluate('window.updateChecks'), 1)
+  assert.equal(await evaluate('window.installs || 0'), 0)
+  assert.ok(await evaluate('document.querySelector(".release-status").textContent.includes("9.9.9 available")'))
   for (const preference of ['false', null]) {
     await evaluate(preference === null ? 'localStorage.removeItem("micmash-automatic-updates")' : 'localStorage.setItem("micmash-automatic-updates","false")')
     await command('browsingContext.reload', { context, wait: 'complete' })

@@ -73,7 +73,8 @@ jobs:
                   "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{image.name}",
                   "signature": Path(str(image) + ".sig").read_text().strip(),
               }
-          Path("latest.json").write_text(json.dumps({"version": tag[1:], "platforms": platforms}))
+          notes = Path("bundles/changelog/release-notes.md").read_text().strip()
+          Path("latest.json").write_text(json.dumps({"version": tag[1:], "notes": notes, "platforms": platforms}))
           PY
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "MicMash $GITHUB_REF_NAME" --notes-file bundles/changelog/release-notes.md bundles/*/*.AppImage* latest.json
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

@@ -251,3 +251,10 @@ dialog:has(#dependency-title) details { margin-top: 16px; }
 .rack-results button { display:flex; justify-content:space-between; text-align:left; overflow-wrap:anywhere; }
 .rack-results small { color:var(--muted); }
 .rack dialog { width:min(660px,94vw); overflow-wrap:anywhere; }
+
+.update-preview summary, .release-notes summary { cursor: pointer; }
+.update-preview summary { font-weight: 600; color: var(--accent); }
+.update-preview article { margin: 8px 0; padding: 0 14px; max-height: 36vh; overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; line-height: 1.5; font-size: 13px; }
+.update-preview article :is(h1,h2,h3) { font-size: 15px; margin: 14px 0 6px; }
+.update-preview :is(td,th) { padding: 4px; text-align: left; border-bottom: 1px solid var(--line); }
+.update-preview pre { white-space: pre-wrap; }

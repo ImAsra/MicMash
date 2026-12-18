@@ -1,4 +1,11 @@
 export const releases = [
+  { version: '0.5.1', changes: [
+    'Check for updates now shows the available version and waits for your approval before downloading.',
+    'Expand What’s new in Settings to read the upcoming changelog before installing.',
+    'Choose Update & restart to download the displayed version, verify its signature, install it and relaunch MicMash.',
+    'Optional startup checks now show a notice in the header. They never install updates automatically.',
+    'Right-click the tray icon and choose Restart to relaunch MicMash without updating.',
+  ] },
   { version: '0.5.0', changes: [
     'Build voices with 23 sliders, ten factory voices and a Normal reset that keeps your plugins intact.',
     'Monitor your voice privately through headphones before sending it to chat.',

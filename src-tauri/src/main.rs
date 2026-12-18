@@ -825,11 +825,17 @@ fn toggle_window(app: &AppHandle) {
 enum UpdateResult {
     Current,
     Unsupported,
-    Installed { version: String },
+    Available {
+        version: String,
+        notes: Option<String>,
+    },
 }
 
 #[tauri::command]
-async fn auto_update(app: tauri::AppHandle) -> Result<UpdateResult, String> {
+async fn check_update(
+    app: tauri::AppHandle,
+    pending: State<'_, PendingUpdate>,
+) -> Result<UpdateResult, String> {
     use tauri_plugin_updater::UpdaterExt;
     if !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_none() {
         return Ok(UpdateResult::Unsupported);
@@ -839,16 +845,40 @@ async fn auto_update(app: tauri::AppHandle) -> Result<UpdateResult, String> {
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
-        let version = update.version.clone();
-        update
-            .download_and_install(|_, _| {}, || {})
-            .await
-            .map_err(|e| e.to_string())?;
-        log::info!("Installed signed update {version}");
-        return Ok(UpdateResult::Installed { version });
-    }
-    Ok(UpdateResult::Current)
+    let update = updater.check().await.map_err(|e| e.to_string())?;
+    let result = match &update {
+        Some(update) => UpdateResult::Available {
+            version: update.version.clone(),
+            notes: update.body.clone(),
+        },
+        None => UpdateResult::Current,
+    };
+    *pending.lock().unwrap() = update;
+    Ok(result)
+}
+
+type PendingUpdate = Mutex<Option<tauri_plugin_updater::Update>>;
+
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    pending: State<'_, PendingUpdate>,
+    version: String,
+) -> Result<(), String> {
+    let update = pending
+        .lock()
+        .unwrap()
+        .take()
+        .filter(|update| update.version == version)
+        .ok_or("Check for updates again before installing.")?;
+    log::info!("Downloading user-approved update {version}");
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    log::info!("Installed signed update {version}. Restarting MicMash.");
+    app.request_restart();
+    Ok(())
 }
 
 fn main() {
@@ -898,6 +928,7 @@ fn main() {
                 .start_in_tray
                 .unwrap_or_else(|| std::env::args().any(|arg| arg == "--tray"));
             #[cfg(target_os = "linux")]
+            app.manage(PendingUpdate::default());
             app.manage(Mutex::new(signals::Meters::default()));
             app.manage(Mutex::new(Engine {
                 preview: None,
@@ -917,8 +948,9 @@ fn main() {
             }));
             let open = MenuItem::with_id(app, "open", "Show MicMash", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop playback", true, None::<&str>)?;
+            let restart = MenuItem::with_id(app, "restart", "Restart", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &stop, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &stop, &restart, &quit])?;
             let mut tray = TrayIconBuilder::with_id("soundboard")
                 .menu(&menu)
                 .tooltip("MicMash · click to show or hide")
@@ -940,6 +972,7 @@ fn main() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show(app),
                     "stop" => self::stop(app.clone(), app.state()),
+                    "restart" => app.request_restart(),
                     "quit" => app.exit(0),
                     _ => {}
                 });
@@ -1043,7 +1076,8 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            auto_update,
+            check_update,
+            install_update,
             dependencies::check_dependencies,
             diagnostics::frontend_log,
             diagnostics::open_debug_log,
