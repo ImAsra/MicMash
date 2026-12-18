@@ -57,13 +57,16 @@ function Effect({ name, description, enabled, toggle, children }: {
 
 const scale = (db: number) => Math.min(100, Math.max(0, (db + 80) * 1.25))
 
-export function Microphone({ value, save, profiles, writeProfile, demo = false, active = true }: {
+export function Microphone({ monitoring, setMonitoring, value, save, profiles, writeProfile, demo = false, active = true }: {
+  monitoring: boolean; setMonitoring: (on: boolean) => void
   value: MicSettings; save: (value: MicSettings) => Promise<void>
   profiles: Record<string, MicSettings>; writeProfile: (name: string, value: MicSettings | null) => Promise<void>
   demo?: boolean; active?: boolean
 }) {
   const [form, setForm] = useState(value)
   const [devices, setDevices] = useState<Device[]>([])
+  const [outputs, setOutputs] = useState<Device[]>([])
+  const [destination, setDestination] = useState('')
   const [peak, setPeak] = useState(-80)
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
@@ -74,7 +77,10 @@ export function Microphone({ value, save, profiles, writeProfile, demo = false, 
 
   useEffect(() => {
     if (demo) return
-    invoke<{ inputs: Device[] }>('devices').then(result => setDevices(result.inputs)).catch(error => setMessage(String(error)))
+    invoke<{ inputs: Device[]; outputs: Device[] }>('devices').then(result => {
+      setDevices(result.inputs)
+      setOutputs(result.outputs)
+    }).catch(error => setMessage(String(error)))
   }, [demo])
 
   useEffect(() => {
@@ -96,6 +102,24 @@ export function Microphone({ value, save, profiles, writeProfile, demo = false, 
     return <Slider key={String(field)} {...definition} value={Number(fx[section][field])}
       set={next => update(section, { ...fx[section], [field]: next })} />
   }
+
+  const [switching, setSwitching] = useState(false)
+  async function toggleMonitor() {
+    setSwitching(true)
+    try {
+      if (!demo) await invoke('preview_voice', { draft: monitoring ? null : form, start: !monitoring, destination })
+      setMonitoring(!monitoring)
+      setMessage('')
+    } catch (error) { setMessage(String(error)) }
+    finally { setSwitching(false) }
+  }
+  useEffect(() => {
+    if (!monitoring || demo || switching) return
+    const timer = setTimeout(() => {
+      void invoke('preview_voice', { draft: form, start: false }).catch(error => setMessage(String(error)))
+    }, 220)
+    return () => clearTimeout(timer)
+  }, [monitoring, form, switching, demo])
 
   async function apply() {
     setSaving(true)
@@ -127,8 +151,14 @@ export function Microphone({ value, save, profiles, writeProfile, demo = false, 
 
   return <div className="microphone">
     <div className="library-heading mic-title"><div><h1>Microphone</h1><p>These controls apply to your voice before it mixes with clips.</p></div>
+      <label className="monitor-output">Headphones<select disabled={monitoring || switching} value={destination} onChange={event => setDestination(event.target.value)}>
+        <option value="">Select output</option>
+        {outputs.map(device => <option value={device.id} key={device.id}>{device.label}</option>)}
+      </select></label>
+      <button className="secondary" aria-pressed={monitoring} disabled={switching || (!monitoring && !destination && !demo)} onClick={() => void toggleMonitor()}>{monitoring ? 'Stop monitoring' : 'Monitor voice'}</button>
       <button className="primary" onClick={() => void apply()} disabled={saving || !dirty}>Apply changes</button>
     </div>
+    {monitoring && <p className="bypass-info" role="status">Private monitor · MicMash chat mic muted. Edits play through your selected output. Apply to save, then stop monitoring to restore chat.</p>}
     <section className="mic-profiles" aria-label="Microphone profiles">
       <label>Mic profiles<select value={profile} onChange={event => {
         setProfile(event.target.value)

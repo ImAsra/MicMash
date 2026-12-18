@@ -30,6 +30,10 @@ mod linux {
             packages: ["lsp-plugins-lv2", "lsp-plugins-lv2", "lsp-plugins-lv2"],
         },
         Requirement {
+            tools: &["Automatic pitch correction"],
+            packages: ["x42-plugins", "x42-plugins-lv2", "x42-plugins"],
+        },
+        Requirement {
             tools: &["Voice pitch shifter"],
             packages: [
                 "rubberband-ladspa",
@@ -175,6 +179,7 @@ mod linux {
         inspect(&release, Path::new("/run/ostree-booted").exists(), |tool| {
             match tool {
             "LSP LV2 effects" => plugin("LV2_PATH", "lv2", "lsp-plugins.lv2/manifest.ttl"),
+            "Automatic pitch correction" => plugin("LV2_PATH", "lv2", "fat1.lv2/fat1.so"),
             "Voice pitch shifter" => plugin("LADSPA_PATH", "ladspa", "ladspa-rubberband.so"),
             "RNNoise LADSPA" => plugin("LADSPA_PATH", "ladspa", "librnnoise_ladspa.so"),
             "Shortcut runtime" => {

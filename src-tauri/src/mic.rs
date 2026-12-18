@@ -37,7 +37,24 @@ controls!(Voice {
     emphasis: i16 = 0,
     chorus: u8 = 0,
     rate: f32 = 0.8,
-    depth: f32 = 5.0
+    depth: f32 = 5.0,
+    hq: bool = false,
+    robot: u8 = 0,
+    carrier: u16 = 80,
+    tremolo: u8 = 0,
+    pulse: f32 = 5.0,
+    echo: u8 = 0,
+    delay: u16 = 240,
+    feedback: u8 = 25,
+    reverb: u8 = 0,
+    room: u8 = 50,
+    decay: f32 = 1.5,
+    damping: u16 = 5500,
+    tune: u8 = 0,
+    speed: u16 = 80,
+    reference: u16 = 440,
+    root: u8 = 0,
+    scale: u8 = 0
 });
 
 controls!(Cleanup {
@@ -138,6 +155,92 @@ fn lv2(name: &'static str, plugin: &str, controls: &str) -> Node {
 
 pub const OUTPUT: &str = "linux_soundboard_noise_output";
 
+fn multiplier(name: &'static str) -> Node {
+    Node {
+        name,
+        input: "In 1",
+        output: "Out",
+        body: format!("{{ type = builtin name = {name} label = mult }}"),
+    }
+}
+
+impl Voice {
+    fn branches(&self, nodes: &mut String, links: &mut String) {
+        let mut link = |from: &str, to: &str| {
+            links.push_str(&format!(r#" {{ output = "{from}" input = "{to}" }} "#))
+        };
+        for (name, amount, frequency, scale) in [
+            (
+                "robot",
+                self.robot,
+                f32::from(self.carrier.clamp(20, 1200)),
+                1.0,
+            ),
+            ("tremolo", self.tremolo, self.pulse.clamp(0.2, 20.), 0.5),
+        ] {
+            if amount == 0 {
+                continue;
+            }
+            let amplitude = f32::from(amount.min(100)) * scale / 100.;
+            nodes.push_str(&format!(" {{ type = builtin name = {name}_osc label = sine control = {{ Freq = {frequency} Ampl = {amplitude} Offset = {} }} }} ",1.-amplitude));
+            link(&format!("{name}_osc:Out"), &format!("{name}:In 2"));
+        }
+        let delay = |name: &str, time: f32, feedback: f32, forward: f32| {
+            format!(
+                r#" {{ type = builtin name = {name} label = delay config = {{ "max-delay" = 1.1 }} control = {{ "Delay (s)" = {time} Feedback = {feedback} Feedforward = {forward} }} }} "#
+            )
+        };
+        if self.echo > 0 {
+            nodes.push_str(&delay(
+                "echo",
+                f32::from(self.delay.clamp(10, 1000)) / 1000.,
+                f32::from(self.feedback.min(80)) / 100.,
+                0.,
+            ));
+            link("echo_in:Out", "echo:In");
+            link("echo:Out", "echo_mix:In 2");
+        }
+        if self.reverb > 0 {
+            // Parallel comb filters feed two diffusion stages, then a tone filter.
+            let size = 0.4 + f32::from(self.room.min(100)) * 0.012;
+            let mut gains = String::new();
+            for (i, time) in [0.0297, 0.0371, 0.0411, 0.0437, 0.0331, 0.0393]
+                .iter()
+                .enumerate()
+            {
+                let seconds = time * size;
+                let feedback = 10_f32.powf(-3. * seconds / self.decay.clamp(0.2, 5.));
+                nodes.push_str(&delay(&format!("comb{i}"), seconds, feedback, 0.));
+                link("room_in:Out", &format!("comb{i}:In"));
+                link(
+                    &format!("comb{i}:Out"),
+                    &format!("reflections:In {}", i + 1),
+                );
+                gains.push_str(&format!(
+                    r#" "Gain {}" = {} "#,
+                    i + 1,
+                    0.35 * (1. - feedback * feedback).sqrt()
+                ));
+            }
+            nodes.push_str(&builtin("reflections", "mixer", &gains).body);
+            nodes.push_str(&delay("diffuse1", 0.005 * size, 0.65, -0.65));
+            nodes.push_str(&delay("diffuse2", 0.0017 * size, 0.6, -0.6));
+            nodes.push_str(
+                &builtin(
+                    "damping",
+                    "bq_lowpass",
+                    &format!("Freq = {} Q = 0.707", self.damping.clamp(500, 16000)),
+                )
+                .body,
+            );
+            link("reflections:Out", "diffuse1:In");
+            link("diffuse1:Out", "diffuse2:In");
+            link("diffuse2:Out", "damping:In");
+            link("damping:Out", "room_mix:In 2");
+        }
+    }
+}
+
 impl Effects {
     fn nodes(&self, noise: bool) -> Vec<Node> {
         let mut nodes = Vec::new();
@@ -180,9 +283,32 @@ impl Effects {
             }
             let v = &self.voice;
             if v.enabled {
+                if v.tune > 0 {
+                    let allowed: &[u8] = match v.scale {
+                        1 => &[0, 2, 4, 5, 7, 9, 11],
+                        2 => &[0, 2, 3, 5, 7, 8, 10],
+                        _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                    };
+                    let mut controls = format!(
+                        "corr = {} filter = {} tuning = {} fastmode = 1",
+                        f32::from(v.tune.min(100)) / 100.,
+                        f32::from(v.speed.clamp(20, 500)) / 1000.,
+                        v.reference.clamp(400, 480)
+                    );
+                    for note in 0..12 {
+                        let enabled = allowed.contains(&((note + 12 - v.root % 12) % 12));
+                        controls.push_str(&format!(" m{note:02} = {}", u8::from(enabled)));
+                    }
+                    nodes.push(Node { name:"tune", input:"in", output:"out", body:format!(r#"{{ type = lv2 name = tune plugin = "http://gareus.org/oss/lv2/fat1" control = {{ {controls} }} }}"#) });
+                }
+                let pitch_plugin = if v.hq {
+                    "rubberband-r3-pitchshifter-mono"
+                } else {
+                    "rubberband-pitchshifter-mono"
+                };
                 if v.pitch != 0 || v.cents != 0 {
                     nodes.push(Node { name: "voice_pitch", input: "Input", output: "Output", body: format!(
-                        r#"{{ type = ladspa name = voice_pitch plugin = ladspa-rubberband label = rubberband-pitchshifter-mono control = {{ "Semitones" = {} "Cents" = {} "Formant Preserving" = {} "Wet-Dry Mix" = 0 }} }}"#,
+                        r#"{{ type = ladspa name = voice_pitch plugin = ladspa-rubberband label = {pitch_plugin} control = {{ "Semitones" = {} "Cents" = {} "Formant Preserving" = {} "Wet-Dry Mix" = 0 }} }}"#,
                         v.pitch.clamp(-12,12), v.cents.clamp(-100,100), u8::from(v.preserve)) });
                 }
                 if v.highpass > 20 {
@@ -221,6 +347,22 @@ impl Effects {
                             v.chorus.min(100)
                         ),
                     ));
+                }
+                if v.robot > 0 {
+                    nodes.push(multiplier("robot"));
+                }
+                if v.tremolo > 0 {
+                    nodes.push(multiplier("tremolo"));
+                }
+                for (input, output, mix) in [
+                    ("echo_in", "echo_mix", v.echo),
+                    ("room_in", "room_mix", v.reverb),
+                ] {
+                    if mix > 0 {
+                        nodes.push(builtin(input, "copy", ""));
+                        let wet = f32::from(mix.min(100)) / 100.;
+                        nodes.push(Node {name:output,input:"In 1",output:"Out",body:format!(r#"{{ type = builtin name = {output} label = mixer control = {{ "Gain 1" = {} "Gain 2" = {wet} }} }}"#,1.-wet)});
+                    }
                 }
             }
             if self.deesser.enabled {
@@ -301,7 +443,7 @@ impl Effects {
 
     #[cfg(test)]
     pub fn configuration(&self, source: &str, noise: bool) -> String {
-        self.configuration_at_rate(source, noise, 48000, 4)
+        self.configuration_at_rate(source, noise, 48000, 4, crate::audio::MIX)
     }
 
     pub fn configuration_at_rate(
@@ -310,9 +452,10 @@ impl Effects {
         noise: bool,
         output_rate: u32,
         quality: u8,
+        destination: &str,
     ) -> String {
         let nodes = self.nodes(noise);
-        let links = nodes
+        let mut links = nodes
             .windows(2)
             .map(|pair| {
                 format!(
@@ -324,20 +467,27 @@ impl Effects {
             .join("\n");
         let first = &nodes[0];
         let last = nodes.last().unwrap();
+        let mut bodies = nodes
+            .iter()
+            .map(|node| node.body.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !self.bypass && self.voice.enabled {
+            self.voice.branches(&mut bodies, &mut links);
+        }
         let body = format!(
-            "nodes = [ {} ]\nlinks = [ {links} ]\ninputs = [ \"{}:{}\" ]\noutputs = [ \"{}:{}\" ]",
-            nodes
-                .iter()
-                .map(|node| node.body.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            first.name,
-            first.input,
-            last.name,
-            last.output
+            r#"nodes = [ {bodies} ]
+links = [ {links} ]
+inputs = [ "{}:{}" ]
+outputs = [ "{}:{}" ]"#,
+            first.name, first.input, last.name, last.output
         );
         include_str!("../mic-chain.conf")
             .replace("@GRAPH@", &body)
+            .replace(
+                "@DESTINATION@",
+                &serde_json::to_string(destination).unwrap(),
+            )
             .replace("@QUALITY@", &quality.min(14).to_string())
             .replace(
                 "@RATE@",
@@ -380,17 +530,17 @@ mod tests {
     #[test]
     fn dry_path_negotiates_rate_and_cleanup_keeps_48khz() {
         let mut fx = Effects::default();
-        let config = fx.configuration_at_rate("mic", false, 96000, 10);
+        let config = fx.configuration_at_rate("mic", false, 96000, 10, crate::audio::MIX);
         assert!(config.contains("label = copy"));
         assert!(!config.contains("audio.rate ="));
         assert_eq!(config.matches("resample.quality = 10").count(), 2);
         fx.gain = 6;
         assert!(
-            fx.configuration_at_rate("mic", false, 96000, 4)
+            fx.configuration_at_rate("mic", false, 96000, 4, crate::audio::MIX)
                 .contains("audio.rate = 96000")
         );
         assert!(
-            fx.configuration_at_rate("mic", true, 96000, 4)
+            fx.configuration_at_rate("mic", true, 96000, 4, crate::audio::MIX)
                 .contains("audio.rate = 48000")
         );
     }
@@ -542,6 +692,84 @@ mod tests {
     }
 
     fn isolated_probe(gain: Option<i16>) -> f32 {
+        capture_probe(gain, None)
+            .into_iter()
+            .map(f32::abs)
+            .fold(0., f32::max)
+    }
+
+    #[test]
+    #[ignore = "requires PipeWire, FFmpeg and the pitch plugins"]
+    fn voice_effects_change_test_tone() {
+        let run = |voice: Voice| {
+            capture_probe(
+                Some(0),
+                Some(Voice {
+                    enabled: true,
+                    ..voice
+                }),
+            )
+        };
+        let level = |samples: &[f32], hz: f32| {
+            let (mut re, mut im) = (0., 0.);
+            for (i, sample) in samples[24000..48000].iter().enumerate() {
+                let (sin, cos) = (std::f32::consts::TAU * hz * i as f32 / 48000.).sin_cos();
+                re += sample * cos;
+                im += sample * sin;
+            }
+            re.hypot(im) / 24000.
+        };
+        for (voice, hz) in [
+            (
+                Voice {
+                    robot: 100,
+                    carrier: 80,
+                    ..Default::default()
+                },
+                306.,
+            ),
+            (
+                Voice {
+                    pitch: 12,
+                    hq: true,
+                    ..Default::default()
+                },
+                452.,
+            ),
+            (
+                Voice {
+                    tune: 100,
+                    speed: 20,
+                    ..Default::default()
+                },
+                220.,
+            ),
+        ] {
+            let samples = run(voice);
+            let shifted = level(&samples, hz);
+            let dry = level(&samples, 226.);
+            eprintln!("{hz} Hz: {shifted}, original: {dry}");
+            assert!(shifted > 0.001 && shifted > dry);
+        }
+        for voice in [
+            Voice {
+                echo: 50,
+                feedback: 60,
+                ..Default::default()
+            },
+            Voice {
+                reverb: 65,
+                decay: 3.,
+                ..Default::default()
+            },
+        ] {
+            let samples = run(voice);
+            let tail = samples[72000..].iter().map(|s| s.abs()).fold(0., f32::max);
+            assert!(tail > 0.0001 && tail < 1., "tail peak {tail}");
+        }
+    }
+
+    fn capture_probe(gain: Option<i16>, voice: Option<Voice>) -> Vec<f32> {
         use std::{
             process::{Child, Command, Stdio},
             time::Duration,
@@ -591,6 +819,12 @@ mod tests {
             enabled: true,
             pitch: 4,
             chorus: 35,
+            robot: 40,
+            tremolo: 30,
+            echo: 20,
+            reverb: 35,
+            tune: 90,
+            hq: true,
             ..Voice::default()
         };
         effects.gain = -3;
@@ -607,14 +841,23 @@ mod tests {
                 ..Effects::default()
             };
         }
+        if let Some(voice) = voice {
+            effects = Effects {
+                voice,
+                ..Default::default()
+            };
+        }
         let config = effects
-            .configuration(&source, gain.is_none())
+            .configuration_at_rate(&source, gain.is_none(), 48000, 4, &target)
             .replace(
                 "capture.props = {",
                 "capture.props = { stream.capture.sink = true",
             )
-            .replace("linux_soundboard_mix", &target)
             .replace("linux_soundboard_noise_", &filter_name);
+        assert!(
+            !config.contains(crate::audio::MIX),
+            "private route must exclude the chat mixer"
+        );
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("probe.conf");
         let log = temp.path().join("pipewire.log");
@@ -636,7 +879,7 @@ mod tests {
                 pair[0].contains(&format!("{filter_name}output:")) && pair[1].contains(&target)
             }) {
                 if gain.is_none() {
-                    return 0.0;
+                    return vec![];
                 }
                 let tone = temp.path().join("tone.wav");
                 assert!(
@@ -648,7 +891,7 @@ mod tests {
                             "-f",
                             "lavfi",
                             "-i",
-                            "sine=frequency=997:sample_rate=48000:duration=1",
+                            "sine=frequency=226:sample_rate=48000:duration=1,apad=pad_dur=1",
                             "-ac",
                             "2"
                         ])
@@ -659,8 +902,9 @@ mod tests {
                 );
                 let capture = Command::new("timeout")
                     .args([
-                        "2.5",
+                        "3.5",
                         "parec",
+                        "--latency-msec=20",
                         "--format=float32le",
                         "--rate=48000",
                         "--channels=2",
@@ -684,9 +928,9 @@ mod tests {
                 return recording
                     .join()
                     .unwrap()
-                    .chunks_exact(4)
-                    .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()).abs())
-                    .fold(0.0, f32::max);
+                    .chunks_exact(8)
+                    .map(|bytes| f32::from_le_bytes(bytes[..4].try_into().unwrap()))
+                    .collect();
             }
             if probe.filter.as_mut().unwrap().try_wait().unwrap().is_some() {
                 break;

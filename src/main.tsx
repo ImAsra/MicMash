@@ -275,6 +275,7 @@ function AudioShare() {
 function App() {
   const [data, setData] = useState(demo ? demoBoard : initial)
   const [query, setQuery] = useState('')
+  const [monitoring, setMonitoring] = useState(false)
   const [tab, setTab] = useState<'library' | 'microphone' | 'sharing' | 'signal'>('library')
   useEffect(() => { debug('Opened tab: ' + tab) }, [tab])
   const [theme, setTheme] = useState<Theme>(() => storedTheme(localStorage.getItem('soundboard-theme')))
@@ -453,6 +454,7 @@ function App() {
         {data.platform === 'linux' && <button aria-current={tab === 'signal' ? 'page' : undefined} onClick={() => {setMenuPath(undefined); setTab('signal')}}>Signal</button>}
       </nav>
       <div className="app-actions">
+        {monitoring && tab !== 'microphone' && <button className="secondary" onClick={() => setTab('microphone')}>Monitoring · chat mic muted</button>}
         <span className={`route ${routeReady ? 'route-ready' : ''}`} title={data.route}><i />{data.route.startsWith('Audio unavailable') ? 'Audio unavailable' : data.route}</span>
         <button className="secondary" onClick={() => setShortcuts(true)}><Icon name="keys" />Shortcuts</button>
         <button className="secondary settings-button" onClick={() => setSettings(true)}><Icon name="settings" />Settings</button>
@@ -460,9 +462,10 @@ function App() {
     </header>
     <main>
       {data.platform === 'linux' && <div hidden={tab !== 'sharing'}><AudioShare /></div>}
+      {data.platform === 'linux' && (tab === 'microphone' || monitoring) && <div hidden={tab !== 'microphone'}><Microphone active={tab === 'microphone'} monitoring={monitoring} setMonitoring={setMonitoring} value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /></div>}
       {tab === 'signal' ? <Signal rate={data.settings.outputRate} quality={data.settings.resampleQuality} route={data.route} dry={data.settings.effects.bypass && data.settings.effects.gain === 0} demo={demo}
         applyRate={(outputRate,resampleQuality) => save({...data.settings, outputRate, resampleQuality})}
-        applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:!(data.settings.effects.bypass && data.settings.effects.gain === 0),gain:0}})} /> : tab === 'sharing' ? null : tab === 'microphone' ? <Microphone value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /> : <>
+        applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:!(data.settings.effects.bypass && data.settings.effects.gain === 0),gain:0}})} /> : tab === 'sharing' || tab === 'microphone' ? null : <>
       <div className="library-heading">
         <div><h1>Sound library</h1><p>{folder ? `${folder} · ${data.clips.length} clips` : 'Choose a folder to load your clips.'}</p></div>
         <div className="library-actions">

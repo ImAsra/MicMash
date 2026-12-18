@@ -1,6 +1,21 @@
 import { useState } from 'react'
 import { controls, decodePreset, encodePreset, factory, type Preset, type Voice } from './voice-presets'
 
+type Parameter = typeof controls[number][0]
+const groups: { title: string; keys: Parameter[] }[] = [
+  { title: 'Pitch', keys: ['pitch','cents'] },
+  { title: 'Auto-tune', keys: ['tune','speed','reference'] },
+  { title: 'Robot & tremolo', keys: ['robot','carrier','tremolo','pulse'] },
+  { title: 'Tone', keys: ['highpass','lowpass','emphasis','resonance'] },
+  { title: 'Chorus', keys: ['chorus','rate','depth'] },
+  { title: 'Echo', keys: ['echo','delay','feedback'] },
+  { title: 'Reverb', keys: ['reverb','room','decay','damping'] },
+]
+const requires: Partial<Record<Parameter, Parameter>> = {
+  carrier: 'robot', pulse: 'tremolo', speed: 'tune', reference: 'tune', resonance: 'emphasis',
+  rate: 'chorus', depth: 'chorus', delay: 'echo', feedback: 'echo', room: 'reverb', decay: 'reverb', damping: 'reverb',
+}
+
 const storage = 'micmash-voice-library-v1'
 function readLibrary(): Preset[] {
   try {
@@ -40,11 +55,30 @@ export function VoiceEditor({ voice, change }: { voice: Voice; change: (voice: V
       <optgroup label="My voices">{library.map((p,i) => <option value={factory.length+i} key={p.name}>{p.name}</option>)}</optgroup>
     </select></label>
     {voice.enabled && <>
-      <div className="voice-controls">{controls.map(([key,label,min,max,step,unit]) =>
-        <label className="mic-slider" key={key}><span>{label}</span><output>{voice[key]} {unit}</output>
-          <input aria-label={label} type="range" min={min} max={max} step={step} value={voice[key]} onChange={e => change({ ...voice, [key]: Number(e.target.value) })}/>
-        </label>)}</div>
-      <label className="check"><input type="checkbox" checked={voice.preserve} onChange={e => change({ ...voice, preserve: e.target.checked })}/>Preserve vocal formants when shifting pitch</label>
+      {groups.map(({ title, keys }) => <fieldset className="voice-section" key={title}>
+        <legend>{title}</legend>
+        <div className="voice-controls">{keys.map(key => {
+          const control = controls.find(entry => entry[0] === key)!
+          const [,label,min,max,step,unit] = control
+          const parent = requires[key]
+          const inactive = parent && !voice[parent]
+          return <label className="mic-slider" key={key}><span>{label}</span><output>{voice[key]} {unit}</output>
+            <input disabled={!!inactive} aria-label={label} type="range" min={min} max={max} step={step} value={voice[key]} onChange={e => change({ ...voice, [key]: Number(e.target.value) })}/>
+          </label>
+        })}</div>
+        {title === 'Pitch' && <div className="voice-options">
+          <label className="check"><input type="checkbox" checked={voice.preserve} onChange={e => change({ ...voice, preserve: e.target.checked })}/>Preserve vocal formants</label>
+          <label className="check"><input type="checkbox" checked={voice.hq} onChange={e => change({ ...voice, hq: e.target.checked })}/>High quality (R3, adds latency)</label>
+        </div>}
+        {title === 'Auto-tune' && <div className="voice-options">
+          <label>Scale <select disabled={!voice.tune} value={voice.scale} onChange={e => change({ ...voice, scale: Number(e.target.value) })}>
+            {['Chromatic','Major','Natural minor'].map((scale,i) => <option key={scale} value={i}>{scale}</option>)}
+          </select></label>
+          <label>Key <select disabled={!voice.tune || !voice.scale} value={voice.root} onChange={e => change({ ...voice, root: Number(e.target.value) })}>
+            {['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'].map((note,i) => <option key={note} value={i}>{note}</option>)}
+          </select></label>
+        </div>}
+      </fieldset>)}
     </>}
     <details><summary>Save or share a voice</summary>
       <label>Preset name <input maxLength={64} value={name} onChange={e => setName(e.target.value)}/></label>

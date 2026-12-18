@@ -138,9 +138,12 @@ impl Mixer {
         directory: &Path,
         rate: u32,
         quality: u8,
+        monitor: Option<&str>,
     ) -> Result<&'static str, String> {
         self.ensure(rate)?;
-        let desired = mic.map(|name| effects.configuration_at_rate(name, cleanup, rate, quality));
+        let destination = monitor.unwrap_or(MIX);
+        let desired = mic
+            .map(|name| effects.configuration_at_rate(name, cleanup, rate, quality, destination));
         let filter_exited = self
             .filtered
             .as_mut()
@@ -176,12 +179,14 @@ impl Mixer {
                     current.contains("linux_soundboard_noise_output:")
                         && lines
                             .peek()
-                            .is_some_and(|next| next.contains("linux_soundboard_mix:")),
+                            .is_some_and(|next| next.contains(&format!("{destination}:"))),
                 )
             })
             .any(|linked| linked);
             return Ok(if !ready {
                 "Mic effects unavailable"
+            } else if monitor.is_some() {
+                "Monitoring · chat mic muted"
             } else if effects.bypass && effects.gain == 0 {
                 "Dry mic + clips"
             } else if effects.enabled(cleanup) {
@@ -197,7 +202,7 @@ impl Mixer {
         })
     }
 
-    fn stop_input(&mut self) {
+    pub fn stop_input(&mut self) {
         if let Some(mut filter) = self.filtered.take() {
             stop_child(&mut filter);
         }

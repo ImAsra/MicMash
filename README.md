@@ -51,7 +51,11 @@ On Linux, background shortcuts use the XDG GlobalShortcuts portal with Python 3,
 
 ## Voice changer
 
-In **Microphone → Voice changer**, load a factory voice or enable the changer and tune the pitch, formants, filters, and chorus. Select **Apply changes** to activate the sound. Mic filter bypass also bypasses the changer. Pitch shifting uses the Rubber Band LADSPA plugin. Chorus uses LSP LV2.
+In **Microphone → Voice changer**, load a factory voice or enable the changer and tune the pitch, formants, filters, and chorus. Select **Apply changes** to activate the sound. Mic filter bypass also bypasses the changer. Pitch shifting uses the Rubber Band LADSPA plugin. Chorus uses LSP LV2. Automatic pitch correction uses the x42 FAT1 LV2 plugin. On Arch, install `rubberband-ladspa`, `lsp-plugins-lv2`, and `x42-plugins-lv2`.
+
+Select your headphones and choose **Monitor voice** to audition unsaved edits. During monitoring the processed mic feeds the selected output only. Apps capturing the physical mic directly can still hear it. Use **Apply changes** to save the settings you like, then **Stop monitoring** to return the saved mic setup to chat.
+
+Try Android for ring modulation, Hard tune for pitch correction, or Cathedral for reverb. Turn up the mix for each effect to unlock its additional controls. High-quality R3 pitch shifting adds latency.
 
 Under **Save or share a voice**, name and save a voice to recall it on this device. **Copy voice preset** creates a portable code. Paste it on another device, choose **Import voice**, then apply or save it. Presets contain only voice settings.
 

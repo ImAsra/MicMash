@@ -126,6 +126,7 @@ struct BoardData {
 }
 
 struct Engine {
+    preview: Option<(MicProfile, String)>,
     settings: Settings,
     settings_path: PathBuf,
     work: tempfile::TempDir,
@@ -152,40 +153,50 @@ impl Engine {
     #[cfg(not(windows))]
     fn sync_audio(&mut self) {
         let result = (|| {
+            let preview = self.preview.as_ref();
+            let (source, noise, effects) = match preview {
+                Some((draft, _)) => (&draft.input, draft.noise, &draft.effects),
+                None => (
+                    &self.settings.input,
+                    self.settings.noise,
+                    &self.settings.effects,
+                ),
+            };
             let inputs = audio::list("sources")?;
             let acceptable = |name: &str| name != MIC && !name.ends_with(".monitor");
             let default = audio::pactl(&["get-default-source"])?;
-            let selected = if self.settings.input.is_empty() && !acceptable(&default) {
+            let selected = if source.is_empty() && !acceptable(&default) {
                 inputs
                     .iter()
                     .filter_map(|entry| entry["name"].as_str())
                     .find(|name| acceptable(name))
                     .unwrap_or_default()
-            } else if self.settings.input.is_empty() {
+            } else if source.is_empty() {
                 &default
             } else {
-                &self.settings.input
+                source
             };
-            let input = self
-                .settings
-                .passthrough
+            let input = (preview.is_some() || self.settings.passthrough)
                 .then_some(selected)
                 .filter(|name| {
                     acceptable(name) && inputs.iter().any(|entry| entry["name"] == *name)
                 });
             let status = self.mixer.sync(
                 input,
-                self.settings.noise,
-                &self.settings.effects,
+                noise,
+                effects,
                 self.work.path(),
                 self.settings.output_rate,
                 self.settings.resample_quality,
+                preview.map(|(_, sink)| sink.as_str()),
             )?;
-            Ok::<_, String>(if self.settings.passthrough && input.is_none() {
-                "Mic unavailable".to_owned()
-            } else {
-                status.to_owned()
-            })
+            Ok::<_, String>(
+                if (preview.is_some() || self.settings.passthrough) && input.is_none() {
+                    "Mic unavailable".to_owned()
+                } else {
+                    status.to_owned()
+                },
+            )
         })();
         self.route = result.unwrap_or_else(|error| format!("Audio unavailable: {error}"));
     }
@@ -548,12 +559,54 @@ fn set_audio_share(state: State<'_, Shared>, selection: String, volume: u8) -> R
 }
 
 #[tauri::command]
+fn preview_voice(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    draft: Option<MicProfile>,
+    destination: Option<String>,
+    start: bool,
+) -> Result<(), String> {
+    let mut engine = state.lock().unwrap();
+    match draft {
+        Some(profile) if start => {
+            let output = destination.unwrap_or_default();
+            if output == audio::MIX
+                || !audio::list("sinks")?.iter().any(|sink| {
+                    sink["name"] == output
+                        && sink["properties"]["device.id"].is_string()
+                        && sink["properties"]["node.virtual"] != "true"
+                })
+            {
+                return Err("Select a physical headphone output first.".into());
+            }
+            engine.mixer.stop_input();
+            engine.preview = Some((profile, output));
+        }
+        Some(profile) => {
+            let Some((draft, _)) = &mut engine.preview else {
+                return Ok(());
+            };
+            *draft = profile;
+        }
+        None => {
+            if engine.preview.take().is_none() {
+                return Ok(());
+            }
+            engine.mixer.stop_input();
+        }
+    }
+    engine.sync_audio();
+    let _ = app.emit("audio-route", &engine.route);
+    Ok(())
+}
+
+#[tauri::command]
 fn monitor_mic(app: AppHandle, state: State<'_, Shared>, enabled: bool) {
     if cfg!(windows) {
         return;
     }
     let mut engine = state.lock().unwrap();
-    let mic_on = engine.settings.passthrough;
+    let mic_on = engine.preview.is_some() || engine.settings.passthrough;
     engine.meter.enable(enabled);
     engine.meter.sync(&app, mic_on);
 }
@@ -809,6 +862,7 @@ fn main() {
             #[cfg(target_os = "linux")]
             app.manage(Mutex::new(signals::Meters::default()));
             app.manage(Mutex::new(Engine {
+                preview: None,
                 settings,
                 settings_path,
                 work: tempfile::tempdir()?,
@@ -874,7 +928,7 @@ fn main() {
                         let mut engine = state.lock().unwrap();
                         let previous = engine.route.clone();
                         engine.sync_audio();
-                        let mic_on = engine.settings.passthrough;
+                        let mic_on = engine.preview.is_some() || engine.settings.passthrough;
                         engine.meter.sync(&handle, mic_on);
                         if !engine.share_selection.is_empty() {
                             let selection = engine.share_selection.clone();
@@ -964,6 +1018,7 @@ fn main() {
             connect_shortcuts,
             save_shortcuts,
             save_clip_volume,
+            preview_voice,
             monitor_mic,
             audio_share_sources,
             set_audio_share,
