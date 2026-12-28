@@ -3,7 +3,7 @@
 mod audio;
 mod dependencies;
 mod diagnostics;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 mod join_sound;
 mod meter;
 mod mic;
@@ -11,12 +11,26 @@ mod rack;
 mod share;
 #[cfg(target_os = "linux")]
 mod signals;
+#[cfg(any(windows, test))]
+mod test_input;
 #[cfg(windows)]
 mod windows_audio;
+#[cfg(any(windows, test))]
+mod windows_cables;
+#[cfg(any(windows, test))]
+mod windows_cleanup;
+#[cfg(any(windows, test))]
+mod windows_dsp;
+#[cfg(windows)]
+mod windows_keys;
+#[cfg(windows)]
+mod windows_share;
+#[cfg(windows)]
+mod windows_vst;
 
-use audio::{Mixer, Playback};
 #[cfg(not(windows))]
 use audio::{MIC, MIX};
+use audio::{Mixer, Playback};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -24,20 +38,23 @@ use std::{
     path::{Path, PathBuf},
     process::Child,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 use tauri::{
+    AppHandle, Emitter, Manager, State, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
 use walkdir::WalkDir;
 
 const APP_ID: &str = "org.linuxsoundboard.app";
+#[cfg(windows)]
+const EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aiff", "aif"];
+#[cfg(not(windows))]
 const EXTENSIONS: &[&str] = &[
     "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "aiff", "aif", "wma",
 ];
@@ -85,7 +102,7 @@ impl Default for Settings {
             input: String::new(),
             output: String::new(),
             send_output: String::new(),
-            passthrough: true,
+            passthrough: !cfg!(windows),
             noise: false,
             monitor: true,
             startup: false,
@@ -146,6 +163,14 @@ struct Engine {
     settings_path: PathBuf,
     work: tempfile::TempDir,
     mixer: Mixer,
+    #[cfg(windows)]
+    bridge: Option<windows_audio::Bridge>,
+    #[cfg(windows)]
+    show_peak: bool,
+    #[cfg(windows)]
+    test: Option<test_input::TestInput>,
+    #[cfg(windows)]
+    test_file: Option<std::sync::Arc<Vec<f32>>>,
     meter: meter::Meter,
     #[cfg(target_os = "linux")]
     shortcut_session: Option<Child>,
@@ -232,11 +257,29 @@ impl Engine {
     }
     #[cfg(windows)]
     fn sync_audio(&mut self) {
-        self.route = if self.settings.send_output.is_empty() {
-            "Windows · Preview only".into()
-        } else {
-            "Windows · Cable output".into()
+        self.share_bus.cable.clone_from(&self.settings.send_output);
+        let (input, fx, preview) = match &self.preview {
+            Some((profile, id)) => (&profile.input, &profile.effects, Some(id.as_str())),
+            None => (&self.settings.input, &self.settings.effects, None),
         };
+        self.route = windows_audio::sync(
+            &mut self.bridge,
+            preview.is_some() || self.settings.passthrough,
+            input,
+            &self.settings.send_output,
+            preview,
+            fx,
+            self.preview
+                .as_ref()
+                .map_or(self.settings.noise, |(profile, _)| profile.noise),
+            self.test,
+            self.test_file.as_ref(),
+        )
+        .map(str::to_owned)
+        .unwrap_or_else(|e| {
+            self.bridge = None;
+            format!("Mic unavailable: {e}")
+        });
     }
 }
 
@@ -295,7 +338,25 @@ async fn signal_levels(app: AppHandle) -> Result<serde_json::Value, String> {
     })
     .await
     .map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let (input, output, send) = {
+            let state = app.state::<Shared>();
+            let engine = state.lock().unwrap();
+            let settings = &engine.settings;
+            (
+                settings.input.clone(),
+                settings.output.clone(),
+                settings.send_output.clone(),
+            )
+        };
+        return tauri::async_runtime::spawn_blocking(move || {
+            windows_share::report(input, output, send)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     Ok(serde_json::json!([]))
 }
 
@@ -349,7 +410,10 @@ fn devices() -> Result<Devices, String> {
 #[tauri::command]
 fn devices() -> Result<Devices, String> {
     Ok(Devices {
-        inputs: Vec::new(),
+        inputs: windows_audio::inputs()?
+            .into_iter()
+            .map(|(id, label)| Device { id, label })
+            .collect(),
         outputs: windows_audio::devices()?
             .into_iter()
             .map(|(id, label)| Device { id, label })
@@ -414,7 +478,7 @@ fn configure_startup(enabled: bool) -> Result<(), String> {
 fn configure_startup(enabled: bool) -> Result<(), String> {
     use std::{os::windows::process::CommandExt, process::Command};
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    let name = "LinuxSoundboard";
+    let name = "MicMash";
     let mut command = Command::new("reg");
     command.creation_flags(0x08000000);
     if enabled {
@@ -487,6 +551,8 @@ fn save_settings(
 
 #[tauri::command]
 fn connect_shortcuts(app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+    #[cfg(windows)]
+    windows_keys::install(app, state.lock().unwrap().settings.shortcuts.clone())?;
     #[cfg(target_os = "linux")]
     {
         use std::{
@@ -575,14 +641,29 @@ fn save_mic_profile(
 }
 
 #[tauri::command]
-fn audio_share_sources() -> Result<Vec<share::Source>, String> {
-    share::sources()
+async fn audio_share_sources() -> Result<Vec<share::Source>, String> {
+    tauri::async_runtime::spawn_blocking(share::sources)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn set_audio_share(state: State<'_, Shared>, selection: String, volume: u8) -> Result<(), String> {
+async fn set_audio_share(
+    state: State<'_, Shared>,
+    selection: String,
+    volume: u8,
+) -> Result<(), String> {
     let mut engine = state.lock().unwrap();
     log::info!("Sharing selection={selection:?}, volume={volume}");
+    #[cfg(windows)]
+    if !selection.is_empty() && selection == engine.share_selection {
+        engine.share_bus.volume(volume)
+    } else if let Err(error) = engine.share_bus.sync(&selection, volume.min(200)) {
+        engine.share_bus.stop();
+        engine.share_selection.clear();
+        return Err(error);
+    }
+    #[cfg(not(windows))]
     engine.share_bus.sync(&selection, volume.min(200))?;
     engine.share_volume = volume.min(200);
     engine.share_selection = selection;
@@ -607,17 +688,84 @@ fn save_rack_state(state: State<'_, Shared>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn choose_test_audio(
+    app: AppHandle,
+    state: State<'_, Shared>,
+) -> Result<Option<String>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        Ok(None)
+    }
+    #[cfg(windows)]
+    {
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            let Some(path) = app
+                .dialog()
+                .file()
+                .set_title("Choose microphone test audio")
+                .add_filter("Audio", &["wav", "mp3", "ogg", "flac", "m4a", "aiff"])
+                .blocking_pick_file()
+            else {
+                return Ok::<_, String>(None);
+            };
+            let path = path.into_path().map_err(|e| e.to_string())?;
+            let samples = windows_audio::decode_test(&path)?;
+            Ok(Some((
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                samples,
+            )))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if let Some((name, data)) = picked {
+            let mut engine = state.lock().unwrap();
+            if engine.preview.is_some() {
+                return Err("Stop monitoring first.".into());
+            }
+            engine.test_file = Some(std::sync::Arc::new(data));
+            return Ok(Some(name));
+        }
+        Ok(None)
+    }
+}
+
+#[tauri::command]
 fn preview_voice(
     app: AppHandle,
     state: State<'_, Shared>,
     draft: Option<MicProfile>,
     destination: Option<String>,
     start: bool,
+    test: Option<serde_json::Value>,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    let test = test
+        .map(serde_json::from_value::<test_input::TestInput>)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    let _ = test;
     let mut engine = state.lock().unwrap();
     match draft {
         Some(profile) if start => {
             let output = destination.unwrap_or_default();
+            #[cfg(windows)]
+            {
+                if test.is_some_and(|t| t.file) && engine.test_file.is_none() {
+                    return Err("Choose an audio file first.".into());
+                }
+                if !test.is_some_and(|t| t.cable)
+                    && (output.is_empty() || windows_audio::headphones(&output).is_none())
+                {
+                    return Err("Select a physical headphone output first.".into());
+                }
+                engine.test = test;
+            }
+            #[cfg(not(windows))]
             if output == audio::MIX
                 || !audio::list("sinks")?.iter().any(|sink| {
                     sink["name"] == output
@@ -627,6 +775,7 @@ fn preview_voice(
             {
                 return Err("Select a physical headphone output first.".into());
             }
+            #[cfg(not(windows))]
             engine.mixer.stop_input();
             engine.preview = Some((profile, output));
         }
@@ -635,15 +784,35 @@ fn preview_voice(
                 return Ok(());
             };
             *draft = profile;
+            #[cfg(windows)]
+            if let (Some(active), Some(next)) = (&mut engine.test, test) {
+                active.hz = next.hz;
+            }
         }
         None => {
+            #[cfg(windows)]
+            {
+                engine.test = None;
+            }
             if engine.preview.take().is_none() {
                 return Ok(());
             }
+            #[cfg(not(windows))]
             engine.mixer.stop_input();
         }
     }
     engine.sync_audio();
+    #[cfg(windows)]
+    if engine.preview.is_some() && engine.bridge.is_none() {
+        let error = engine.route.clone();
+        if start {
+            engine.preview = None;
+            engine.test = None;
+            engine.sync_audio();
+        }
+        let _ = app.emit("audio-route", &engine.route);
+        return Err(error);
+    }
     let _ = app.emit("audio-route", &engine.route);
     Ok(())
 }
@@ -651,6 +820,10 @@ fn preview_voice(
 #[tauri::command]
 fn monitor_mic(app: AppHandle, state: State<'_, Shared>, enabled: bool) {
     if cfg!(windows) {
+        #[cfg(windows)]
+        {
+            state.lock().unwrap().show_peak = enabled;
+        }
         return;
     }
     let mut engine = state.lock().unwrap();
@@ -703,20 +876,13 @@ fn play(
     let destinations = audio::targets(mode, monitor, Some(&output))?;
     #[cfg(windows)]
     let destinations = {
-        let output = if engine.settings.output.is_empty() {
-            windows_audio::default_device()
-        } else {
-            Some(engine.settings.output.clone())
-        };
-        audio::cable_targets(
-            mode,
-            monitor,
-            output.as_deref(),
-            &engine.settings.send_output,
-        )?
+        let output = windows_audio::headphones(&engine.settings.output);
+        let cable = windows_audio::cable(&engine.settings.send_output).unwrap_or_default();
+        audio::cable_targets(mode, monitor, output.as_deref(), &cable)?
     };
     engine.next_id += 1;
     let id = engine.next_id;
+    #[cfg(not(windows))]
     let wave = tempfile::Builder::new()
         .suffix(".wav")
         .tempfile_in(engine.work.path())
@@ -727,12 +893,16 @@ fn play(
         .unwrap_or_default()
         .to_string_lossy()
         .replace(['_', '-'], " ");
+    #[cfg(not(windows))]
     let child = audio::decode(&path, &wave, volume, engine.settings.output_rate)
         .map_err(|error| error.to_string())?;
     engine.jobs.insert(
         id,
         ClipJob {
+            #[cfg(not(windows))]
             children: vec![child],
+            #[cfg(windows)]
+            children: Vec::new(),
             path: path.to_string_lossy().into_owned(),
             mode: if mode == Playback::Preview {
                 "preview"
@@ -777,7 +947,11 @@ fn play(
                 decoding = false;
                 job.children.clear();
                 for device in &destinations {
-                    match audio::playback(&wave, device) {
+                    #[cfg(windows)]
+                    let launched = audio::playback(&path, device, volume);
+                    #[cfg(not(windows))]
+                    let launched = audio::playback(&wave, device);
+                    match launched {
                         Ok(child) => job.children.push(child),
                         Err(error) => {
                             engine.jobs.remove(&id);
@@ -825,6 +999,8 @@ fn toggle_window(app: &AppHandle) {
 enum UpdateResult {
     Current,
     Unsupported,
+    #[cfg(windows)]
+    Unpublished,
     Available {
         version: String,
         notes: Option<String>,
@@ -837,6 +1013,7 @@ async fn check_update(
     pending: State<'_, PendingUpdate>,
 ) -> Result<UpdateResult, String> {
     use tauri_plugin_updater::UpdaterExt;
+    #[cfg(not(windows))]
     if !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_none() {
         return Ok(UpdateResult::Unsupported);
     }
@@ -845,7 +1022,26 @@ async fn check_update(
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
+    *pending.lock().unwrap() = None;
+    let update = match updater.check().await {
+        Ok(value) => value,
+        #[cfg(windows)]
+        Err(
+            tauri_plugin_updater::Error::TargetNotFound(_)
+            | tauri_plugin_updater::Error::TargetsNotFound(_),
+        ) => return Ok(UpdateResult::Unpublished),
+        Err(error) => return Err(error.to_string()),
+    };
+    #[cfg(windows)]
+    if let Some(candidate) = &update {
+        let expected = format!(
+            "https://github.com/ImAsra/MicMash/releases/download/v{}/MicMash-Setup-x64.exe",
+            candidate.version
+        );
+        if candidate.download_url.as_str() != expected {
+            return Err("Unexpected Windows installer URL in the release manifest.".into());
+        }
+    }
     let result = match &update {
         Some(update) => UpdateResult::Available {
             version: update.version.clone(),
@@ -881,7 +1077,50 @@ async fn install_update(
     Ok(())
 }
 
+#[tauri::command]
+fn cable_page(page: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let url = match page.as_str() {
+            "hifi" => "https://vb-audio.com/Cable/",
+            "ab" => "https://shop.vb-audio.com/en/win-apps/12-vb-cable-ab.html",
+            "cd" => "https://shop.vb-audio.com/en/win-apps/24-vb-cable-cd.html",
+            _ => return Err("Unknown vendor page".into()),
+        };
+        std::process::Command::new("explorer.exe")
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    let _ = page;
+    Ok(())
+}
+#[tauri::command]
+async fn pick_vst3(app: AppHandle, bundle: bool) -> Result<Option<serde_json::Value>, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || windows_vst::pick(app, bundle))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, bundle);
+        Ok(None)
+    }
+}
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--vst3-worker")
+    {
+        if let Err(e) = windows_vst::worker() {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     #[cfg(windows)]
     {
         let args: Vec<_> = std::env::args_os().collect();
@@ -890,7 +1129,12 @@ fn main() {
             .is_some_and(|argument| argument == "--play-windows")
         {
             let passed = args.get(2).zip(args.get(3)).and_then(|(path, device)| {
-                windows_audio::run_player(Path::new(path), device.to_str()?).ok()
+                windows_audio::run_player(
+                    Path::new(path),
+                    device.to_str()?,
+                    args.get(4)?.to_str()?.parse().ok()?,
+                )
+                .ok()
             });
             std::process::exit(i32::from(passed.is_none()));
         }
@@ -899,8 +1143,10 @@ fn main() {
         eprintln!("MicMash logging unavailable: {e}");
     }
     let exiting = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&exiting))
         .expect("install SIGTERM handler");
+    #[cfg(unix)]
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&exiting))
         .expect("install SIGINT handler");
     let background_exit = Arc::clone(&exiting);
@@ -929,6 +1175,7 @@ fn main() {
                 .unwrap_or_else(|| std::env::args().any(|arg| arg == "--tray"));
             #[cfg(target_os = "linux")]
             app.manage(PendingUpdate::default());
+            #[cfg(target_os = "linux")]
             app.manage(Mutex::new(signals::Meters::default()));
             app.manage(Mutex::new(Engine {
                 preview: None,
@@ -936,6 +1183,14 @@ fn main() {
                 settings_path,
                 work: tempfile::tempdir()?,
                 mixer: Mixer::default(),
+                #[cfg(windows)]
+                bridge: None,
+                #[cfg(windows)]
+                show_peak: false,
+                #[cfg(windows)]
+                test: None,
+                #[cfg(windows)]
+                test_file: None,
                 meter: meter::Meter::default(),
                 #[cfg(target_os = "linux")]
                 shortcut_session: None,
@@ -982,12 +1237,14 @@ fn main() {
                 32,
             ));
             let tray_available = tray.build(app).is_ok();
+            #[cfg(windows)]
+            windows_audio::listen_for_setup(app.handle().clone());
             if !tray_available || !start_hidden {
                 show(app.handle());
             }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 let mut join = join_sound::Detector::default();
                 loop {
                     if background_exit.load(Ordering::Acquire) {
@@ -1004,14 +1261,19 @@ fn main() {
                         if !engine.share_selection.is_empty() {
                             let selection = engine.share_selection.clone();
                             let volume = engine.share_volume;
-                            let _ = engine.share_bus.sync(&selection, volume);
+                            if let Err(error) = engine.share_bus.sync(&selection, volume) {
+                                log::warn!("Sharing stopped: {error}");
+                                engine.share_bus.stop();
+                                engine.share_selection.clear();
+                                let _ = handle.emit("share-error", error);
+                            }
                         }
                         if previous != engine.route {
                             log::info!("Audio route: {previous} -> {}", engine.route);
                             let _ = handle.emit("audio-route", &engine.route);
                         }
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(windows, target_os = "linux"))]
                     {
                         let clip = state.lock().unwrap().settings.join_clip.clone();
                         if join.poll(&clip) {
@@ -1037,6 +1299,16 @@ fn main() {
                         }
                     }
                     for _ in 0..30 {
+                        #[cfg(windows)]
+                        if let Ok(engine) = state.try_lock() {
+                            if engine.show_peak {
+                                let level = engine
+                                    .bridge
+                                    .as_ref()
+                                    .map_or(-80., windows_audio::Bridge::level);
+                                let _ = handle.emit("mic-peak", level);
+                            }
+                        }
                         if background_exit.load(Ordering::Acquire) {
                             break;
                         }
@@ -1081,6 +1353,8 @@ fn main() {
             dependencies::check_dependencies,
             diagnostics::frontend_log,
             diagnostics::open_debug_log,
+            cable_page,
+            pick_vst3,
             signal_levels,
             stop_signal_levels,
             board,
@@ -1097,6 +1371,7 @@ fn main() {
             save_rack_state,
             snapshot_voice_plugins,
             rack::restore_voice_plugins,
+            choose_test_audio,
             preview_voice,
             monitor_mic,
             audio_share_sources,
@@ -1118,6 +1393,10 @@ fn main() {
                 engine.meter.stop();
                 if !engine.share_selection.is_empty() {
                     engine.share_bus.stop();
+                }
+                #[cfg(windows)]
+                {
+                    engine.bridge = None;
                 }
                 engine.mixer.stop();
             }
@@ -1184,27 +1463,31 @@ fn repeated_clip_jobs_overlap_and_stop_together() {
     );
     let dir = tempfile::tempdir().unwrap();
     let tone = dir.path().join("clip.wav");
-    assert!(std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=4"
-        ])
-        .arg(&tone)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=4"
+            ])
+            .arg(&tone)
+            .status()
+            .unwrap()
+            .success()
+    );
     let mut jobs = BTreeMap::new();
     for id in 0..2 {
         let wave = dir.path().join(format!("{id}.wav"));
-        assert!(audio::decode(&tone, &wave, 100, 48000)
-            .unwrap()
-            .wait()
-            .unwrap()
-            .success());
+        assert!(
+            audio::decode(&tone, &wave, 100, 48000)
+                .unwrap()
+                .wait()
+                .unwrap()
+                .success()
+        );
         jobs.insert(
             id,
             ClipJob {

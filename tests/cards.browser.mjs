@@ -282,15 +282,30 @@ try {
   assert.equal(await evaluate('localStorage.getItem("soundboard-theme")'), 'nord')
   console.log('Browser passed: clip volume, mic output meter and gate controls, compressor setup, and ten selectable themes.')
   await command('script.addPreloadScript', { functionDeclaration: `() => {
-    window.testToolsInstalled = false
+    const windows = localStorage.getItem('mock-windows') === 'yes'
+    window.testToolsInstalled = windows
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
-      invoke: async command => {
+      invoke: async (command,args) => {
+        if (windows && command === 'audio_share_sources') return [{id:'system',label:'Entire system'}, {id:'app:player.exe',label:'Player'}]
+        if (windows && command === 'set_audio_share') {window.shared=args;return}
+        if (windows && command === 'pick_vst3') return {name:'Test effect',path:'mock.vst3',mix:100,bypass:false,params:[{id:1,name:'Depth',value:0.5,steps:0}]}
+        if (windows && command === 'choose_test_audio') return 'voice.wav'
+        if (windows && command === 'preview_voice') window.previewArgs = args
         if (command === 'check_update') { window.updateChecks = (window.updateChecks || 0) + 1; return { status: 'available', version: '9.9.9' } }
         if (command === 'install_update') window.installs = (window.installs || 0) + 1
         if (command === 'check_dependencies') return {
           system: 'Ubuntu', optional: [], missing: window.testToolsInstalled ? [] : ['ffmpeg'],
           command: window.testToolsInstalled ? null : 'sudo apt install ffmpeg'
+        }
+        if (windows && command === 'board') return {
+          platform: 'windows', clips: [], route: 'VB-CABLE · Clips only',
+          settings: {folder:'Music', passthrough:false, input:'', output:'', sendOutput:'', monitor:true,
+            shortcuts:{}, clipVolumes:{}, volume:100, closeToTray:true, startup:false, startInTray:null}
+        }
+        if (windows && command === 'devices') return {
+          inputs: [{id:'mic',label:'USB microphone'}],
+          outputs: [{id:'hp',label:'Headphones'}, {id:'vb',label:'CABLE Input (VB-Audio Virtual Cable)'},{id:'hi',label:'Hi-Fi Cable Input'}, {id:'paid',label:'CABLE-A Input'}]
         }
         if (command === 'board') throw Error('Empty test library')
         return null
@@ -315,6 +330,82 @@ try {
     for (let i=0; i<50 && !(await evaluate('!!document.querySelector("#install-command")')); i++) await delay(50)
     assert.equal(await evaluate('window.updateChecks || 0'), 0)
   }
+  await evaluate('localStorage.setItem("mock-windows", "yes"); localStorage.setItem("micmash-hide-guide", "1")')
+  await command('browsingContext.reload', { context, wait: 'complete' })
+  for (let i=0; i<50 && !(await evaluate('document.querySelector(".route")?.textContent.includes("VB-CABLE")')); i++) await delay(50)
+  const winTab = label => evaluate(`[...document.querySelectorAll("nav button")].find(b => b.textContent === "${label}").click()`)
+  await winTab('Audio sharing')
+  await delay(150)
+  await evaluate('(() => {const e=document.querySelector("#audio-share");e.value="app:player.exe";e.dispatchEvent(new Event("change",{bubbles:true}))})()')
+  await delay(150)
+  assert.equal(await evaluate('window.shared.selection'), 'app:player.exe')
+  await evaluate('document.querySelector(".share-controls button[aria-pressed]").click()')
+  await delay(150)
+  assert.equal(await evaluate('window.shared.volume'), 0)
+  await evaluate('document.querySelector(".share-controls button").click()')
+  await delay(150)
+  assert.equal(await evaluate('window.shared.selection'), '')
+  await winTab('Microphone')
+  for (let i=0; i<50 && !(await evaluate('document.querySelector(".monitor-output select")?.options.length===2')); i++) await delay(50)
+  assert.equal(await evaluate('document.querySelector(".monitor-output select").value'), 'hp')
+  assert.equal(await evaluate('document.querySelector(".microphone").textContent.includes("Noise cleanup")'), true)
+  assert.equal(await evaluate('document.querySelector(".microphone").textContent.includes("Parametric EQ")'), true)
+  const pickTest = value => evaluate(`(() => {const e=document.querySelector(".test-input select");e.value="${value}";e.dispatchEvent(new Event("change",{bubbles:true}))})()`)
+  const toggleTest = () => evaluate('document.querySelector(".mic-title button[aria-pressed]").click()')
+  await pickTest('tone')
+  assert.equal(await evaluate('document.querySelector(".test-input input").value'), '440')
+  await toggleTest()
+  assert.equal(await evaluate('window.previewArgs.test.cable'), false)
+  assert.equal(await evaluate('window.previewArgs.destination'), 'hp')
+  await toggleTest()
+  assert.equal(await evaluate('window.previewArgs.draft === null'), true)
+  await pickTest('file')
+  assert.equal(await evaluate('document.querySelector(".mic-title button[aria-pressed]").disabled'), true)
+  await evaluate('document.querySelector(".test-input button").click()')
+  await evaluate('(()=>{const e=document.querySelectorAll(".test-input select")[1]; e.value="cable";e.dispatchEvent(new Event("change",{bubbles:true}))})()')
+  await toggleTest()
+  assert.equal(await evaluate('window.previewArgs.test.file && window.previewArgs.test.cable'), true)
+  await toggleTest()
+  assert.equal(await evaluate('document.querySelectorAll(".test-input select")[1].value'), 'private')
+  console.log('Browser passed: tone, file selection, cable opt-in and reset.')
+  await winTab('Voice changer')
+  assert.equal(await evaluate('!!document.querySelector(".voice-editor")'), true)
+  assert.equal(await evaluate('document.querySelector(".microphone").textContent.includes("Add plugin")'), false)
+  const clickWindows = label => evaluate(`[...document.querySelectorAll("button")].find(b=>b.textContent==="${label}").click()`)
+  await clickWindows('Add VST3 file')
+  await delay(100)
+  assert.equal(await evaluate('document.querySelector(".vst-parameters input").value'),'0.5')
+  await clickWindows('Bypass')
+  assert.equal(await evaluate('document.querySelector(".rack-slot button").textContent'),'Enable')
+  await clickWindows('Remove')
+  await winTab('Library')
+  await evaluate('document.querySelector(".settings-button").click()')
+  for (let i=0; i<50 && !(await evaluate('document.querySelector("#cable")?.options.length===4')); i++) await delay(50)
+  await clickWindows('Cable wizard')
+  await clickWindows('Buy A+B')
+  assert.equal(await evaluate('document.querySelector(".cable-wizard aside").textContent.includes("Settings → Cable wizard")'),true)
+  await clickWindows('Hi-Fi Cable · free')
+  assert.equal(await evaluate('document.querySelector(".cable-wizard aside").textContent.includes("48 kHz")'),true)
+  await evaluate('(()=>{const e=document.querySelector("#cable");e.value="hi";e.dispatchEvent(new Event("change",{bubbles:true}))})()')
+  await clickWindows('Use cable')
+  assert.equal(await evaluate('document.body.textContent.includes("Voice-chat output · Hi-Fi Cable Input")'),true)
+  assert.equal(await evaluate('document.querySelector("#output").options.length'), 2)
+  assert.equal(await evaluate('document.querySelector("#output").options[1].value'), 'hp')
+  assert.equal(await evaluate('document.querySelector("#win-input") === null'), true)
+  await evaluate('[...document.querySelectorAll("label")].find(l=>l.textContent.includes("Send microphone")).click()')
+  assert.equal(await evaluate('document.querySelector("#win-input").options[1].value'), 'mic')
+  assert.equal(await evaluate('document.querySelector("#automatic-updates").checked'), false)
+  assert.equal(await evaluate('window.updateChecks || 0'), 0)
+  await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Check for updates").click()')
+  await delay(120)
+  assert.equal(await evaluate('window.updateChecks'), 1)
+  await evaluate('document.querySelector(".update-preview summary").click()')
+  assert.equal(await evaluate('window.installs || 0'), 0)
+  await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Update & restart").click()')
+  await delay(100)
+  assert.equal(await evaluate('window.installs'), 1)
+  console.log('Windows update check and preview wait for explicit installation.')
+  console.log('Browser passed: Windows splits cable and headphones and requires explicit mic opt-in.')
   await command('session.end')
 } finally {
   socket?.close()

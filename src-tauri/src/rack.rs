@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -10,13 +10,16 @@ use tauri_plugin_dialog::DialogExt;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Slot {
     id: String,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     name: String,
     label: String,
     uid: i64,
     maker: String,
-    mix: u8,
-    bypass: bool,
+    pub(crate) mix: u8,
+    pub(crate) bypass: bool,
+    #[cfg(windows)]
+    #[serde(default)]
+    pub(crate) params: Vec<Value>,
 }
 
 fn prefix() -> Result<PathBuf, String> {
@@ -29,6 +32,12 @@ fn prefix() -> Result<PathBuf, String> {
         .ok_or_else(|| "Install Carla and the PipeWire JACK provider to load plugins.".to_string())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn command() -> Result<Command, String> {
+    Err("Plugin hosting requires Linux".into())
+}
+
+#[cfg(target_os = "linux")]
 fn command() -> Result<Command, String> {
     let root = prefix()?;
     let mut cmd = crate::dependencies::host_python();

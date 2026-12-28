@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { invoke } from './debug'
 
 type Plugin = { path: string; name: string; label: string; maker: string; uid: number }
-export type Slot = Plugin & { id: string; mix: number; bypass: boolean }
+export type Slot = Plugin & { id: string; mix: number; bypass: boolean; params?: {id:number;name:string;value:number;steps:number}[] }
 const folderKey = 'micmash-plugin-folders'
 const format = (path: string) => path.endsWith('.vst3') ? 'VST3' : 'LV2'
 const base = (path: string) => path.split('/').pop() ?? path
@@ -102,5 +102,46 @@ export function PluginRack({ slots, change, demo }: { slots: Slot[]; change: (sl
           visible.map(path => <button className="secondary" key={path} disabled={busy} title={path} onClick={() => void scan(path)}>{base(path)}<small>{format(path)}</small></button>)}
       </div>
     </dialog>
+  </section>
+}
+
+export function WindowsRack({slots,change}:{slots:Slot[];change:(slots:Slot[])=>void}) {
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  async function add(bundle:boolean) {
+    setBusy(true);setError('')
+    try {
+      const slot=await invoke<Slot|null>('pick_vst3',{bundle})
+      if(slot) change([...slots,{...slot,id:crypto.randomUUID()}])
+    } catch(e){setError(String(e))}
+    finally{setBusy(false)}
+  }
+  return <section className="effect rack">
+    <div className="effect-heading"><div><h2>VST3 effects</h2><p>Microphone only · before the limiter</p></div></div>
+    <p>Choose trusted Windows x64 effects. Look in C:\Program Files\Common Files\VST3 or browse your own folders. Use Bundle for a folder ending in .vst3.</p>
+    <div className="rack-tools">
+      <button type="button" className="secondary" disabled={busy} onClick={()=>void add(false)}>Add VST3 file</button>
+      <button type="button" className="secondary" disabled={busy} onClick={()=>void add(true)}>Add VST3 bundle</button>
+      {busy && <span role="status">Reading plugin…</span>}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {slots.map((slot,i)=>{
+      const edit=(patch:Partial<Slot>)=>change(slots.map((s,j)=>i===j?{...s,...patch}:s))
+      function move(to:number){const next=[...slots];next.splice(i,1);next.splice(to,0,slot);change(next)}
+      return <div key={slot.id} className="rack-slot">
+        <div title={slot.path}><strong>{slot.name}</strong></div>
+        <button type="button" className="secondary" aria-pressed={slot.bypass} onClick={()=>edit({bypass:!slot.bypass})}>{slot.bypass?'Enable':'Bypass'}</button>
+        <button type="button" className="secondary" disabled={!i} onClick={()=>move(i-1)}>Up</button>
+        <button type="button" className="secondary" disabled={i===slots.length-1} onClick={()=>move(i+1)}>Down</button>
+        <button type="button" className="secondary" onClick={()=>change(slots.filter((_,j)=>j!==i))}>Remove</button>
+        <label>Mix {slot.mix}% <input type="range" min="0" max="100" value={slot.mix} onChange={e=>edit({mix:+e.target.value})}/></label>
+        <details className="vst-parameters"><summary>Parameters ({slot.params?.length ?? 0})</summary>
+          {slot.params?.map((param,j)=><label key={param.id}>{param.name} · {(param.value*100).toFixed(1)}%
+            <input type="range" min="0" max="1" step={param.steps>0?1/param.steps:0.001} value={param.value}
+              onChange={e=>edit({params:slot.params?.map((p,k)=>j===k?{...p,value:+e.target.value}:p)})}/>
+          </label>)}
+        </details>
+      </div>
+    })}
   </section>
 }

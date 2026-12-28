@@ -1,0 +1,8 @@
+{
+  "plugins": { "updater": { "requireSignedVersion": true } },
+  "bundle": {
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "windows": { "webviewInstallMode": { "type": "offlineInstaller" } }
+  }
+}

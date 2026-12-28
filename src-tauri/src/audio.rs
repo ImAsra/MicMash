@@ -240,13 +240,10 @@ impl Drop for Mixer {
     }
 }
 
+#[cfg(not(windows))]
 pub fn decode(path: &Path, wave: &Path, volume: u16, rate: u32) -> io::Result<Child> {
     let mut command = Command::new("ffmpeg");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+
     crate::diagnostics::spawn(
         command
             .args(["-nostdin", "-v", "error", "-y", "-i"])
@@ -281,11 +278,12 @@ pub fn playback(wave: &Path, device: &str) -> io::Result<Child> {
 }
 
 #[cfg(windows)]
-pub fn playback(wave: &Path, device: &str) -> io::Result<Child> {
+pub fn playback(wave: &Path, device: &str, volume: u16) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
         .arg("--play-windows")
         .arg(wave)
         .arg(device)
+        .arg(volume.to_string())
         .spawn()
 }
 

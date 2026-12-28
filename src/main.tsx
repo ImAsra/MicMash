@@ -1,3 +1,4 @@
+import {CableWizard,isCable} from './cable-wizard'
 import { ReleaseStatus, UpdateSettings, automaticUpdatesEnabled, saveAutomaticUpdates } from './release-status'
 import { Signal } from './signal'
 import { DependencyDialog, type DependencyReport } from './dependencies'
@@ -51,9 +52,10 @@ function DiscordGuide({ windows, close }: { windows: boolean; close: () => void 
     <div className="dialog-heading"><h2 id="discord-guide-title">Set up Discord</h2>
       <button className="icon-button" aria-label="Close Discord setup" onClick={close}><Icon name="close" /></button></div>
     <p>Open Discord’s Voice settings and choose these devices.</p>
-    <ul className="guide-list"><li><strong>Microphone</strong> — {windows ? 'Choose the recording end of your virtual audio cable.' : 'Choose MicMash. This carries your voice, clips, and any audio you share.'}</li>
+    <ul className="guide-list"><li><strong>Microphone</strong> — {windows ? 'Choose the recording end of your selected cable (normally CABLE Output). To include your voice, enable microphone passthrough in MicMash Settings.' : 'Choose MicMash. This carries your voice, clips, and any audio you share.'}</li>
       <li><strong>Input Profile</strong> — Choose Studio so Discord passes the mix through without voice processing.</li>
       <li><strong>Speaker</strong> — Choose your usual headphones or speakers.</li></ul>
+    {windows && <p>Keep your usual Windows default devices. When you stop using MicMash, switch Discord back to your physical microphone.</p>}
     {!windows && <p><strong>Why is MicMash Mix listed as an output?</strong> MicMash sends audio into this virtual output to combine your mic, clips, and shared apps. Discord receives the result through the MicMash microphone.</p>}
     <div className="dialog-actions"><label className="check"><input type="checkbox" defaultChecked={!!localStorage.getItem('micmash-hide-guide')} onChange={e => {
       if (e.target.checked) localStorage.setItem('micmash-hide-guide', '1')
@@ -115,24 +117,24 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
       </fieldset>
       <fieldset className="settings-group"><legend>Playback</legend>
         <button type="button" className="secondary" onClick={openGuide}>Discord setup guide</button>
-      {!windows && <>
+      <>
         <label htmlFor="join-clip">Discord join sound</label>
         <select id="join-clip" value={form.joinClip} onChange={event => update('joinClip', event.target.value)}>
           <option value="">Off</option>
           {form.joinClip && !clips.some(clip => clip.path === form.joinClip) && <option value={form.joinClip}>Clip unavailable</option>}
           {clips.map(clip => <option key={clip.path} value={clip.path}>{clip.title}</option>)}
         </select>
-        <small>Plays when Discord starts using the MicMash microphone. Quick reconnects are ignored. A mic test can trigger it too.</small>
-      </>}
+        <small>Plays when Discord starts using the MicMash microphone. Quick reconnects are ignored. A mic test can trigger it too.{windows && ' Requires desktop Discord using your virtual cable. Browser calls cannot be identified reliably.'}</small>
+      </>
       <label htmlFor="output">Headphones</label>
-      <select id="output" value={form.output} onChange={event => update('output', event.target.value)}>{options(devices.outputs, form.output)}</select>
+      <select id="output" value={form.output} onChange={event => update('output', event.target.value)}>{options(windows ? devices.outputs.filter(d => !isCable(d)) : devices.outputs, form.output)}</select>
       {windows && <>
-        <label htmlFor="cable">Voice-chat output (virtual audio cable)</label>
-        <select id="cable" value={form.sendOutput} onChange={event => update('sendOutput', event.target.value)}>
-          <option value="">Choose a virtual cable</option>
-          {devices.outputs.map(device => <option value={device.id} key={device.id}>{device.label}</option>)}
-        </select>
-        <p>Windows support is experimental. Select the cable’s recording endpoint in Discord.</p>
+        <CableWizard current={form.sendOutput} outputs={devices.outputs} apply={id=>update('sendOutput',id)} refresh={async()=>{try{setDevices(await invoke<Devices>('devices'))}catch(e){setError(String(e))}}}/>
+        <label className="check"><input type="checkbox" checked={form.passthrough} onChange={event => update('passthrough', event.target.checked)} />Send microphone to voice chat</label>
+        {form.passthrough && <><label htmlFor="win-input">Microphone</label>
+          <select id="win-input" value={form.input} onChange={event => update('input', event.target.value)}>{options(devices.inputs, form.input)}</select></>}
+        <small>Choose your cable’s recording end in Discord and your normal headphones for playback. VB-CABLE is donationware from www.vb-cable.com. Contributions are welcome.</small>
+        {!devices.outputs.some(isCable) && <p role="status">No cable detected. Run the bundled VB-CABLE setup and restart Windows. Private previews still work.</p>}
       </>}
       </fieldset>
       <fieldset className="settings-group"><legend>Startup &amp; tray</legend>
@@ -144,7 +146,7 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
         </select>
         <label className="check"><input type="checkbox" checked={form.closeToTray} onChange={event => update('closeToTray', event.target.checked)} />Close button hides to tray</label>
       </fieldset>
-      {!windows && <UpdateSettings automatic={automatic} onChange={setAutomatic} />}
+      <UpdateSettings automatic={automatic} onChange={setAutomatic} />
       <fieldset className="settings-group"><legend>Diagnostics</legend>
         {!windows && <button type="button" className="secondary" onClick={() => void checkDeps().catch(error => setError(String(error)))}>Check dependencies</button>}
         <button type="button" className="secondary" onClick={() => void invoke('open_debug_log').catch(e => setError(String(e)))}>Open debug log</button>
@@ -223,17 +225,28 @@ function ShortcutsDialog({ clips, value, close, save, desktopStatus }: {
   </dialog>
 }
 
-function AudioShare() {
+function AudioShare({ windows, visible }: { windows: boolean; visible: boolean }) {
   const [selection, setSelection] = useState('')
   const [sources, setSources] = useState<Device[]>([{ id: 'system', label: 'Entire system' }])
   const [error, setError] = useState('')
   async function refresh() {
     try {
-      if (!demo) setSources(await invoke<Device[]>('audio_share_sources'))
+      if (!demo) setSources(await invoke<Device[]>('audio_share_sources') ?? [])
     } catch (error) { setError(String(error)) }
   }
   const [volume, setVolume] = useState(100)
   const [muted, setMuted] = useState(false)
+  useEffect(() => {
+    if (!windows || !visible) return
+    void refresh()
+    const timer = setInterval(refresh, 3000)
+    return () => clearInterval(timer)
+  }, [windows, visible])
+  useEffect(() => {
+    if (!windows || demo) return
+    const off = listen<string>('share-error', event => {setError(event.payload); setSelection('')})
+    return () => {void off.then(stop => stop())}
+  }, [windows])
   const pending = useRef(Promise.resolve())
   useEffect(() => {
     let current = true
@@ -242,8 +255,8 @@ function AudioShare() {
         if (!current) return
         try {
           if (!demo) await invoke('set_audio_share', { selection, volume: muted ? 0 : volume })
-          if (current) setError('')
-        } catch (error) { if (current) setError(String(error)) }
+          if (current && selection) setError('')
+        } catch (error) { if (current) {setError(String(error)); if(windows) setSelection("")} }
       })
     }, 40)
     return () => { current = false; clearTimeout(timer) }
@@ -254,16 +267,18 @@ function AudioShare() {
     <div className="share-panel">
     <label htmlFor="audio-share">Audio source</label>
     <select id="audio-share" value={selection} onFocus={() => void refresh()}
-      onChange={event => setSelection(event.target.value)}>
+      onChange={event => { setError(''); setSelection(event.target.value) }}>
       <option value="">Off</option>
       {selection && !sources.some(source => source.id === selection) && <option value={selection}>Waiting for app audio</option>}
       {sources.map(source => <option value={source.id} key={source.id}>{source.label}</option>)}
     </select>
-    <small>Play audio in an app to list it here. Entire system excludes Discord and soundboard playback.</small>
+    <small>Play audio in an app to list it here. {windows ? 'Windows 11 app capture includes all tabs of the selected browser. Entire system shares active apps except MicMash, desktop Discord and apps recording VB-CABLE. For Discord Web, share a separate player or a different browser to avoid sending the call back.' : 'Entire system excludes Discord and soundboard playback.'}</small>
     <label htmlFor="share-volume">Output volume <output>{volume}%</output></label>
     <input id="share-volume" type="range" min="0" max="200" value={volume}
       onChange={event => setVolume(Number(event.target.value))} />
+    {windows && selection && <p role="status">{muted || !volume ? 'Audio sharing muted' : selection === 'system' ? 'Sharing enabled for eligible apps' : !sources.some(s => s.id === selection) ? 'Waiting for playback' : 'Sharing to VB-CABLE'}</p>}
     <div className="share-controls">
+      {windows && <button className="secondary" disabled={!selection} onClick={() => setSelection('')}>Stop sharing</button>}
       <button className="secondary" aria-pressed={muted} onClick={() => setMuted(!muted)}>{muted ? 'Unmute shared audio' : 'Mute shared audio'}</button>
       <button className="secondary" onClick={() => void refresh()}>Refresh apps</button>
     </div>
@@ -319,6 +334,7 @@ function App() {
   async function refresh(syncControls = false) {
     try {
       const updated = demo ? demoBoard : await invoke<Board>('board')
+      if (updated.platform === 'windows') updated.settings = { ...initial.settings, ...updated.settings, passthrough: updated.settings.passthrough ?? false }
       setData(updated)
       if (syncControls) { setVolume(updated.settings.volume); setMonitor(updated.settings.monitor) }
     } catch (error) { setStatus(String(error)) }
@@ -382,7 +398,7 @@ function App() {
     if (clip) triggerClip(clip, true)
   }
   useEffect(() => {
-    if (demo || data.platform !== 'linux') return
+    if (demo || !['linux','windows'].includes(data.platform)) return
     let disposed = false
     const listening = listen<{ clip?: string; status?: string }>('desktop-shortcut', ({ payload }) => {
       if (disposed) return
@@ -418,7 +434,7 @@ function App() {
   async function saveShortcuts(bindings: Bindings) {
     if (!demo) {
       await invoke('save_shortcuts', { shortcuts: bindings })
-      if (data.platform === 'linux') {
+      if (['windows','linux'].includes(data.platform)) {
         setDesktopStatus(Object.keys(bindings).length ? 'Waiting for desktop shortcut registration…' : 'No shortcuts assigned.')
         await invoke('connect_shortcuts').catch(error => setDesktopStatus('Focused shortcuts only. ' + String(error)))
       }
@@ -442,7 +458,7 @@ function App() {
     await save({ ...data.settings, ...value })
   }
   const micPage = tab === 'microphone' || tab === 'voice'
-  const routeReady = data.route === 'Mic + clips' || data.route === 'Dry mic + clips' || (data.route === 'Mic cleanup on' || data.route === 'Mic effects on') || data.route === 'Clips only'
+  const routeReady = data.route.startsWith('VB-CABLE ·') || data.route.startsWith('Private monitor ·') || data.route === 'Mic + clips' || data.route === 'Dry mic + clips' || (data.route === 'Mic cleanup on' || data.route === 'Mic effects on') || data.route === 'Clips only'
   const folder = data.settings.folder.split('/').filter(Boolean).at(-1)
 
   return <div className="shell">
@@ -450,22 +466,22 @@ function App() {
       <div className="brand"><img className="brand-icon" src="/soundboard.svg" alt="" /><span>MicMash</span><ReleaseStatus /></div>
       <nav className="app-nav" aria-label="MicMash pages">
         <button aria-current={tab === 'library' ? 'page' : undefined} onClick={() => setTab('library')}>Library</button>
-        {data.platform !== 'windows' && <button aria-current={tab === 'microphone' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('microphone') }}>Microphone</button>}
-        {data.platform === 'linux' && <button aria-current={tab === 'voice' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('voice') }}>Voice changer</button>}
-        {data.platform === 'linux' && <button aria-current={tab === 'sharing' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('sharing') }}>Audio sharing</button>}
+        {['linux','windows'].includes(data.platform) && <button aria-current={tab === 'microphone' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('microphone') }}>Microphone</button>}
+        {['linux','windows'].includes(data.platform) && <button aria-current={tab === 'voice' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('voice') }}>Voice changer</button>}
+        {['windows','linux'].includes(data.platform) && <button aria-current={tab === 'sharing' ? 'page' : undefined} onClick={() => { setMenuPath(undefined); setTab('sharing') }}>Audio sharing</button>}
 
       </nav>
       <div className="app-actions">
-        {monitoring && tab !== 'microphone' && tab !== 'voice' && <button className="secondary" onClick={() => setTab('microphone')}>Monitoring · chat mic muted</button>}
+        {monitoring && tab !== 'microphone' && tab !== 'voice' && <button className="secondary" onClick={() => setTab('microphone')}>{data.platform === 'windows' ? 'Return to monitor' : 'Monitoring · chat mic muted'}</button>}
         <span className={`route ${routeReady ? 'route-ready' : ''}`} title={data.route}><i />{data.route.startsWith('Audio unavailable') ? 'Audio unavailable' : data.route}</span>
         <button className="secondary" onClick={() => setShortcuts(true)}><Icon name="keys" />Shortcuts</button>
         <button className="secondary settings-button" onClick={() => setSettings(true)}><Icon name="settings" />Settings</button>
       </div>
     </header>
     <main>
-      {data.platform === 'linux' && <div hidden={tab !== 'sharing'}><AudioShare /></div>}
-      {data.platform === 'linux' && (micPage || monitoring) && <div hidden={!micPage}><Microphone voicePage={tab === 'voice'} active={micPage} monitoring={monitoring} setMonitoring={setMonitoring} value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /></div>}
-      {tab === 'microphone' && <Signal rate={data.settings.outputRate} quality={data.settings.resampleQuality} route={data.route} dry={data.settings.effects.bypass && data.settings.effects.gain === 0} demo={demo}
+      {['windows','linux'].includes(data.platform) && <div hidden={tab !== 'sharing'}><AudioShare windows={data.platform === 'windows'} visible={tab === 'sharing'} /></div>}
+      {['linux','windows'].includes(data.platform) && (micPage || monitoring) && <div hidden={!micPage}><Microphone windows={data.platform === 'windows'} voicePage={tab === 'voice'} active={micPage} monitoring={monitoring} setMonitoring={setMonitoring} value={{ input: data.settings.input, passthrough: data.settings.passthrough, noise: data.settings.noise, effects: data.settings.effects }} save={saveMic} profiles={data.settings.micProfiles} writeProfile={writeProfile} demo={demo} /></div>}
+      {tab === 'microphone' && <Signal windows={data.platform === 'windows'} rate={data.settings.outputRate} quality={data.settings.resampleQuality} route={data.route} dry={data.settings.effects.bypass && data.settings.effects.gain === 0} demo={demo}
         applyRate={(outputRate,resampleQuality) => save({...data.settings, outputRate, resampleQuality})}
         applyDry={() => save({...data.settings, effects:{...data.settings.effects,bypass:!(data.settings.effects.bypass && data.settings.effects.gain === 0),gain:0}})} />}
       {tab === 'library' && <>

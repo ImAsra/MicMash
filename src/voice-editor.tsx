@@ -41,7 +41,7 @@ function readLibrary(): SavedVoice[] {
   } catch { return [] }
 }
 
-export function VoiceEditor({ voice, change, rack, demo }: { voice: Voice; rack: Slot[]; demo: boolean; change: (voice: Voice, slots?: Slot[]) => void }) {
+export function VoiceEditor({ windows = false, voice, change, rack, demo }: { windows?: boolean; voice: Voice; rack: Slot[]; demo: boolean; change: (voice: Voice, slots?: Slot[]) => void }) {
   const [library, setLibrary] = useState(readLibrary)
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
@@ -53,7 +53,7 @@ export function VoiceEditor({ voice, change, rack, demo }: { voice: Voice; rack:
     setBusy(true)
     try {
       const preset = decodePreset(encodePreset({ name: name.trim(), voice }))
-      const current = { ...preset, rack: await copyRack(rack, true, demo) }
+      const current = { ...preset, rack: await copyRack(rack, true, demo || windows) }
       const next = [...library.filter(p => p.name !== current.name), current]
       localStorage.setItem(storage, JSON.stringify(next.map(p => JSON.stringify({ preset: encodePreset(p), rack: p.rack }))))
       setLibrary(next)
@@ -64,7 +64,7 @@ export function VoiceEditor({ voice, change, rack, demo }: { voice: Voice; rack:
   async function load(preset: SavedVoice) {
     setBusy(true)
     try {
-      const slots = preset.rack && await copyRack(preset.rack, false, demo)
+      const slots = preset.rack && await copyRack(preset.rack, false, demo || windows)
       change(preset.voice, slots)
       setName(preset.name)
       setMessage('Voice loaded. Apply changes to hear it.')
@@ -79,7 +79,7 @@ export function VoiceEditor({ voice, change, rack, demo }: { voice: Voice; rack:
       if (e.target.value !== 'normal') return load(all[Number(e.target.value)])
       change({ ...neutral, enabled: true })
       setName('')
-      setMessage('Voice controls reset. Your plugins are unchanged.')
+      setMessage(windows ? 'Voice controls reset.' : 'Voice controls reset. Your plugins are unchanged.')
     }}>
       <option value="" disabled>Choose a preset</option>
       <optgroup label="Factory voices"><option value="normal">Normal (reset voice)</option>{factory.map((p,i) => <option value={i} key={p.name}>{p.name}</option>)}</optgroup>
@@ -97,7 +97,7 @@ export function VoiceEditor({ voice, change, rack, demo }: { voice: Voice; rack:
             <input disabled={!!inactive} aria-label={label} type="range" min={min} max={max} step={step} value={voice[key]} onChange={e => change({ ...voice, [key]: Number(e.target.value) })}/>
           </label>
         })}</div>
-        {title === 'Pitch' && <div className="voice-options">
+        {!windows && title === 'Pitch' && <div className="voice-options">
           <label className="check"><input type="checkbox" checked={voice.preserve} onChange={e => change({ ...voice, preserve: e.target.checked })}/>Preserve vocal formants</label>
           <label className="check"><input type="checkbox" checked={voice.hq} onChange={e => change({ ...voice, hq: e.target.checked })}/>High quality (R3, adds latency)</label>
         </div>}
@@ -114,7 +114,7 @@ export function VoiceEditor({ voice, change, rack, demo }: { voice: Voice; rack:
     <details><summary>Save or share a voice</summary>
       <label>Preset name <input maxLength={64} value={name} onChange={e => setName(e.target.value)}/></label>
       <button className="secondary" disabled={busy || !name.trim()} onClick={save}>{library.some(p => p.name === name.trim()) ? 'Update saved voice' : 'Save voice'}</button>
-      <p>Saved voices include plugin settings on this device. Share codes include built-in effects only.</p>
+      <p>{'Saved voices include plugin settings on this device. '}Share codes include built-in effects only.</p>
       <label>Share code <textarea maxLength={8192} rows={4} value={code} placeholder="Paste a MicMash voice preset here" onChange={e => setCode(e.target.value)}/></label>
       <button className="secondary" onClick={async () => {
         const text = encodePreset({ name: name.trim() || 'Custom voice', voice })
