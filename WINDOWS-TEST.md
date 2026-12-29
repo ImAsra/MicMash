@@ -1,6 +1,6 @@
 # MicMash Windows x64 local preview
 
-This is a separate build of 0.5.2. The older installer does not include these tabs.
+Use the Windows x64 installer built from the same revision as the Linux AppImages. Confirm the header and installer version match.
 
 1. Mount the FullTest ISO on the test VM, run MicMash-Setup-x64.exe and use the bundled VB-CABLE setup if prompted. Reboot after driver installation. Check your Windows defaults before opening Discord.
 2. Select the Clips folder on the ISO and a physical headphone output. Set Discord Web's microphone to CABLE Output and use Studio if available. Keep Discord playback on headphones.

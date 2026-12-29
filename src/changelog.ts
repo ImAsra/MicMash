@@ -1,4 +1,9 @@
 export const releases = [
+  { version: '0.6.0', changes: [
+    'Linux can mirror the final mix to another virtual sink in Settings without changing system defaults.',
+    'Windows x64 adds mic effects, VST3 controls, manual cable selection, audio sharing and signed update support.',
+    'Windows and Linux now share one version number and release history.',
+  ] },
   { version: '0.5.2', changes: [
     'Discord replacing its microphone stream mid-call no longer triggers another join sound.',
     'MicMash waits for two consecutive checks without Discord capture before it can play the join sound again.',

@@ -75,6 +75,8 @@ pub fn stop_child(child: &mut Child) {
 
 #[derive(Default)]
 pub struct Mixer {
+    #[cfg(target_os = "linux")]
+    pub mirror: crate::linux_route::Route,
     pub rack: crate::rack::Rack,
     modules: Vec<String>,
     filtered: Option<Child>,
@@ -225,6 +227,8 @@ impl Mixer {
     }
 
     pub fn stop(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.mirror.stop();
         self.stop_input();
         self.rack.stop();
         self.rate = None;

@@ -1,6 +1,6 @@
 {
   "name": "linux-soundboard",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "tauri": "tauri",
     "test": "npm run test:unit && npm run test:audio",
     "test:unit": "node --test tests/*.test.mjs",
-    "test:audio": "cargo test --locked --manifest-path src-tauri/Cargo.toml -- windows_ test_input join_sound",
+    "test:audio": "cargo test --locked --manifest-path src-tauri/Cargo.toml -- windows_ test_input join_sound linux_route",
     "test:browser": "npm run build && node tests/cards.browser.mjs",
     "tauri:build": "tauri build --bundles appimage",
     "tauri:dev": "tauri dev",
