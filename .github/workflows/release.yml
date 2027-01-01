@@ -1,4 +1,4 @@
-name: Signed Linux AppImages
+name: Signed Linux and Windows releases
 on:
   push:
     tags: ['v*']
@@ -49,32 +49,61 @@ jobs:
         with:
           name: ${{ matrix.arch }}
           path: src-tauri/target/release/bundle/appimage/*.AppImage*
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64 nsis p7zip-full unzip
+      - run: npm ci && npm run test:unit
+      - name: Build and verify the full offline installer
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          npm run windows:build
+      - name: Sign the verified Windows installer for the updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          installer=target-windows/MicMash-Setup-x64.exe
+          ./node_modules/.bin/tauri signer sign --app-version "${GITHUB_REF_NAME#v}" "$installer"
+          test -s "$installer.sig"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target-windows/MicMash-Setup-x64.exe*
+          if-no-files-found: error
   publish:
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: bundles
-      - name: Publish both architectures and updater manifest
+      - name: Publish Linux and Windows and updater manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          tag = os.environ["GITHUB_REF_NAME"]
-          platforms = {}
-          for arch in ("x86_64", "aarch64"):
-              image, = Path("bundles", arch).glob("*.AppImage")
-              platforms["linux-" + arch] = {
-                  "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{image.name}",
-                  "signature": Path(str(image) + ".sig").read_text().strip(),
-              }
-          notes = Path("bundles/changelog/release-notes.md").read_text().strip()
-          Path("latest.json").write_text(json.dumps({"version": tag[1:], "notes": notes, "platforms": platforms}))
-          PY
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "MicMash $GITHUB_REF_NAME" --notes-file bundles/changelog/release-notes.md bundles/*/*.AppImage* latest.json
+          python3 scripts/update-manifest.py
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "MicMash $GITHUB_REF_NAME" --notes-file bundles/changelog/release-notes.md bundles/*/*.AppImage* bundles/windows/MicMash-Setup-x64.exe* latest.json
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

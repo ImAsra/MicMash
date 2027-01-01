@@ -386,17 +386,20 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub use linux::{Bus, sources};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sources() -> Result<Vec<Source>, String> {
     Ok(Vec::new())
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[derive(Default)]
 pub struct Bus;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Bus {
     pub fn sync(&mut self, _: &str, _: u8) -> Result<(), String> {
         Ok(())
     }
     pub fn stop(&mut self) {}
 }
+
+#[cfg(windows)]
+pub use crate::windows_share::{Bus, sources};

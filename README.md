@@ -1,12 +1,12 @@
 # MicMash
 
-A soundboard for Discord, games, and other PipeWire voice apps. Built with Rust, Tauri, React, TypeScript, and Vite.
+A soundboard and microphone processor for Discord, games, and voice chat. Clips and shared audio bypass microphone effects. Built with Rust, Tauri, React, TypeScript, and Vite.
 
 ![MicMash clip library](docs/preview.png)
 
 ![Microphone effects and post-effects input level](docs/microphone.png)
 
-**Linux is the supported platform.** Windows code is experimental and untested on Windows. No Windows package has been released.
+**Linux is the primary platform.** The [Windows x64 preview](#local-windows-x64-preview) has had limited VM testing. No public Windows installer is available yet.
 
 ## Download the Linux AppImage
 
@@ -33,9 +33,11 @@ This builds the app with npm and Cargo and adds an application-menu entry for yo
 
 Run `npm ci` and `npm run tauri:build` on Linux. The AppImage is written to `src-tauri/target/release/bundle/appimage/`. It requires the host audio stack and FFmpeg listed above.
 
-## Publishing signed AppImages
+## Publishing signed Linux and Windows updates
 
-Add the new release notes to src/changelog.ts and keep at least the two preceding releases. Set the same version in package.json, the npm lockfile, Cargo.toml, Cargo.lock, and tauri.conf.json. Push the matching v-prefixed tag. GitHub Actions builds on native x86-64 and ARM64 Ubuntu runners, signs each AppImage with the repository secret TAURI_SIGNING_PRIVATE_KEY, and publishes both files and latest.json together. Back up the signing key privately so future releases can update existing installations.
+The Windows installer includes the unmodified standard [VB-CABLE](https://www.vb-cable.com/) package developed by VB-Audio. VB-CABLE is donationware. If you find it useful, [donate or purchase a license](https://shop.vb-audio.com/en/win-apps/11-vb-cable.html). Keep the attribution and support link visible in redistributed installers. Review [VB-Audio’s distribution conditions](https://vb-audio.com/Services/licensing.htm) and [section 3.4 of its terms](https://shop.vb-audio.com/en/content/3-Terms-of-use) for professional deployments.
+
+Add the new release notes to src/changelog.ts and keep at least the two preceding releases. Set the same version in package.json, the npm lockfile, Cargo.toml, Cargo.lock, and tauri.conf.json. Push the matching v-prefixed tag. GitHub Actions builds on native x86-64 and ARM64 Ubuntu runners, signs each AppImage with the repository secret TAURI_SIGNING_PRIVATE_KEY, and cross-compiles the offline Windows x64 installer. The workflow signs the installer with the same secret and binds the signature to the version. Publishing waits for all three builds and includes the signatures, release notes and latest.json. Tauri signatures verify in-app updates. Windows Authenticode signing is separate. Back up the signing key privately so future releases can update existing installations.
 
 ## Use
 
@@ -88,10 +90,52 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 
 On Linux with a live PipeWire session and the required plugins installed, run `cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored --test-threads=1` to validate the full mic graph and measure output-gain changes against isolated test devices. The live sharing test checks that a selected app keeps playing locally, feeds the mix, and disconnects when sharing stops. Unit tests cover the share-volume gain curve and mic slider mappings.
 
-The npm tests cover filtering and shortcut labels. Rust tests verify that private preview never targets the voice-chat mixer and that monitoring a sent clip is optional.
+`npm test` runs JavaScript tests and a focused Rust audio suite. Coverage includes cable selection, gate timing at 44.1, 48 and 96 kHz, noise cleanup, meter behavior, installer prompts and release manifests. Use `npm run test:unit` for JavaScript alone or `npm run test:audio` for the focused Rust suite. See the [Windows test checklist](WINDOWS-TEST.md) for live driver and Discord checks.
 
 With Firefox installed, run `npm run test:browser` to test whole-card Send and the right-click Preview menu in a headless browser.
 
 ## License
 
 GNU General Public License, version 3 only. See [LICENSE](LICENSE).
+
+## Local Windows x64 preview
+
+Linux remains the primary platform. This experimental Windows build supports the clip library, overlapping playback, private previews, per-clip volume, tray controls, global shortcuts and optional microphone passthrough. It uses native Windows audio through CPAL and Rodio. The Windows capture path includes gain, low cut, parametric EQ, gate, de-esser, compression, limiting and built-in voice presets. Clips bypass the mic processor. Choose headphones in Microphone or Voice changer and select **Monitor voice** for private edits. Apply changes to save, then stop monitoring to restore the saved route. Windows uses a delay-based pitch shifter and monophonic pitch correction. Noise cleanup uses nnnoiseless locally on the mic, including simulated speech. The Signal panel reports device peaks and formats. Change hardware formats in Windows Sound. External plugin hosting, R3 pitch processing, and formant preservation remain unavailable.
+
+For app sharing use Windows 11 and start playback on a normal output before selecting a player. Entire system combines eligible active playback sessions. MicMash excludes itself, desktop Discord and applications detected recording the cable. Browser capture can include multiple tabs. Use a different browser or player for music and keep Discord Web separate. Sharing and clips bypass all microphone processing. The optional join sound detects desktop Discord opening the cable, so it cannot identify web calls or reliably distinguish microphone tests from joins.
+
+### Windows updates
+
+Install this build manually once if your preview has no Updates section. In Settings, check for updates, review the release notes and click **Update & restart** when ready. Startup checks are off by default. Allow the Windows elevation prompt. The offline installer replaces MicMash and skips VB-CABLE setup during updates. Your preferences and clips stay in place. The update feed requires a newer release with a signed windows-x86_64 entry.
+
+### Install the local preview offline
+
+The local x64 installer includes Microsoft WebView2 and the standard VB-CABLE package. Additional cables are optional and installed separately.
+
+1. Run `MicMash-Setup-x64.exe` on Windows 10 or 11 x64 and approve elevation. If MicMash is running, save any edits and choose **Quit MicMash**. Older builds may require quitting from the tray.
+2. If you already have a working cable, choose **No** when offered driver setup. Otherwise choose **Install Driver** in VB-Audio’s installer and restart Windows. You can reopen **MicMash - VB-CABLE Setup** from Start.
+3. Leave **Open MicMash** checked and click **Finish** to launch. Check that Windows still uses your usual speakers and physical microphone as defaults.
+
+### Settings → Cable wizard
+
+Other apps listening to a cable can hear everything sent through it. If an existing cable is in use, choose a spare one to keep the two mixes separate.
+
+| Cable | Setup |
+| --- | --- |
+| [Standard VB-CABLE](https://vb-audio.com/Cable/) | Donationware. Choose **Automatic** for the standard cable. |
+| [Hi-Fi Cable](https://vb-audio.com/Cable/) | Free for end users. Install manually and set both ends to the same sample rate, preferably 48 kHz. |
+| [A+B](https://shop.vb-audio.com/en/win-apps/12-vb-cable-ab.html) or [C+D](https://shop.vb-audio.com/en/win-apps/24-vb-cable-cd.html) | Optional paid pairs. Purchase and install through VB-Audio, restart Windows, then return to **Settings → Cable wizard**. |
+
+1. Click **Refresh devices**, select the installed playback endpoint and click **Use cable**.
+2. Select your headphones and clips folder. To include your voice, enable **Send microphone to voice chat** and select your physical mic. Click **Save settings**.
+3. In Discord, choose the matching recording endpoint as your microphone. For example, pair **CABLE-A Input** in MicMash with **CABLE-A Output** in Discord. Select **Studio** if available and keep your headphones as the speaker.
+
+To stop using MicMash, switch Discord back to the physical microphone. Quit from the tray before uninstalling. Setup keeps shared WebView2 and pre-existing cable installations. When setup detected a new driver after launching the bundled installer, uninstall offers to open VB-CABLE setup for removal. Keep it if another application uses it. MicMash does not change Windows defaults itself or delete personal clips.
+
+[VB-CABLE](https://www.vb-cable.com/) is separate donationware from VB-Audio. All contributions are welcome. See [VB-Audio licensing](https://vb-audio.com/Services/licensing.htm) for professional deployment conditions. Microsoft WebView2 is a separate Microsoft component.
+
+### Build the offline installer from Linux
+
+Install the Rust x86_64-pc-windows-gnu target, MinGW-w64, NSIS 3.11 or newer, curl, unzip, 7z, Python 3.11+, Node and npm. Run `npm ci`, then `npm run windows:build`. The build fetches pinned vendor files and Cargo dependencies on the build computer. No downloads are required on the installation computer. Output goes to `target-windows/MicMash-Setup-x64.exe`. The verification script checks the packaged x64 binaries and compares the embedded runtime and driver package with the build inputs.
+
+Before distributing, test a clean offline Windows machine and a machine with an existing cable. Check default audio devices before and after install, reboot, mic passthrough, Discord playback, preview isolation and uninstall. Windows kernel drivers cannot be validated in Wine.

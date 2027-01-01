@@ -258,3 +258,16 @@ dialog:has(#dependency-title) details { margin-top: 16px; }
 .update-preview article :is(h1,h2,h3) { font-size: 15px; margin: 14px 0 6px; }
 .update-preview :is(td,th) { padding: 4px; text-align: left; border-bottom: 1px solid var(--line); }
 .update-preview pre { white-space: pre-wrap; }
+.test-input .mic-slider { display:grid; flex:1; grid-template-columns:1fr auto; }
+.test-input .mic-slider input { height:36px; padding:0; }
+.test-input > span { flex:1; min-width:100px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; align-self:center; font-size:13px; }
+.test-input p { flex-basis:100%; margin:0; font-size:12px; color:var(--muted); line-height:1.55; }
+.cable-wizard:not([hidden]) {display:grid;gap:10px;border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0;font-size:13px}
+.cable-wizard div {display:flex;flex-wrap:wrap;gap:6px}
+.cable-wizard p {margin:0;color:var(--muted);line-height:1.5}
+.cable-wizard aside {border-left:2px solid var(--accent);padding-left:12px}
+.cable-wizard aside button {margin-top:8px}
+.cable-wizard select {min-width:0;width:100%}
+.vst-parameters {flex:1 0 100%;max-height:300px;overflow:auto}
+.vst-parameters label {display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:8px 0}
+.vst-parameters summary {cursor:pointer}

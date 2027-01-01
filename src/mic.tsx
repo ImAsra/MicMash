@@ -1,8 +1,9 @@
+import {isCable} from './cable-wizard'
 import { useEffect, useState, type ReactNode } from 'react'
 import { invoke } from './debug'
 import { listen } from '@tauri-apps/api/event'
 
-import { PluginRack, type Slot } from './plugin-rack'
+import { WindowsRack, PluginRack, type Slot } from './plugin-rack'
 import { VoiceEditor } from './voice-editor'
 import { neutral, type Voice } from './voice-presets'
 
@@ -60,8 +61,8 @@ function Effect({ name, description, enabled, toggle, children }: {
 
 const scale = (db: number) => Math.min(100, Math.max(0, (db + 80) * 1.25))
 
-export function Microphone({ voicePage, monitoring, setMonitoring, value, save, profiles, writeProfile, demo = false, active = true }: {
-  voicePage: boolean; monitoring: boolean; setMonitoring: (on: boolean) => void
+export function Microphone({ windows = false, voicePage, monitoring, setMonitoring, value, save, profiles, writeProfile, demo = false, active = true }: {
+  windows?: boolean; voicePage: boolean; monitoring: boolean; setMonitoring: (on: boolean) => void
   value: MicSettings; save: (value: MicSettings) => Promise<void>
   profiles: Record<string, MicSettings>; writeProfile: (name: string, value: MicSettings | null) => Promise<void>
   demo?: boolean; active?: boolean
@@ -86,9 +87,11 @@ export function Microphone({ voicePage, monitoring, setMonitoring, value, save, 
     if (demo) return
     invoke<{ inputs: Device[]; outputs: Device[] }>('devices').then(result => {
       setDevices(result.inputs)
-      setOutputs(result.outputs)
+      const outputs = windows ? result.outputs.filter(d => !isCable(d)) : result.outputs
+      setOutputs(outputs)
+      if (windows && outputs.length === 1) setDestination(outputs[0].id)
     }).catch(error => setMessage(String(error)))
-  }, [demo])
+  }, [demo, windows])
 
   useEffect(() => {
     if (demo || !active) return
@@ -111,10 +114,26 @@ export function Microphone({ voicePage, monitoring, setMonitoring, value, save, 
   }
 
   const [switching, setSwitching] = useState(false)
+  const [source, setSource] = useState<'mic' | 'tone' | 'file'>('mic')
+  const [hz, setHz] = useState(440)
+  const [fileName, setFileName] = useState('')
+  const [sendTest, setSendTest] = useState(false)
+  const testing = windows && source !== 'mic'
+  const liveTest = testing && sendTest
+  const test = testing ? { file: source === 'file', hz, cable: liveTest } : null
+  async function chooseTest() {
+    setSwitching(true)
+    try {
+      const name = await invoke<string | null>('choose_test_audio')
+      if (name) { setFileName(name); setMessage('') }
+    } catch (error) { setMessage(String(error)) }
+    finally { setSwitching(false) }
+  }
   async function toggleMonitor() {
     setSwitching(true)
     try {
-      if (!demo) await invoke('preview_voice', { draft: monitoring ? null : form, start: !monitoring, destination })
+      if (!demo) await invoke('preview_voice', { draft: monitoring ? null : form, start: !monitoring, destination, test: monitoring ? null : test })
+      if (monitoring) setSendTest(false)
       setMonitoring(!monitoring)
       setMessage('')
     } catch (error) { setMessage(String(error)) }
@@ -123,10 +142,10 @@ export function Microphone({ voicePage, monitoring, setMonitoring, value, save, 
   useEffect(() => {
     if (!monitoring || demo || switching) return
     const timer = setTimeout(() => {
-      void invoke('preview_voice', { draft: form, start: false }).catch(error => setMessage(String(error)))
-    }, 220)
+      void invoke('preview_voice', { draft: form, start: false, test }).catch(error => setMessage(String(error)))
+    }, testing ? 70 : 220)
     return () => clearTimeout(timer)
-  }, [monitoring, form, switching, demo])
+  }, [monitoring, form, switching, demo, hz, testing, source, liveTest])
 
   async function apply() {
     setSaving(true)
@@ -158,14 +177,34 @@ export function Microphone({ voicePage, monitoring, setMonitoring, value, save, 
 
   return <div className="microphone">
     <div className="library-heading mic-title"><div><h1>{voicePage ? 'Voice changer' : 'Microphone'}</h1><p>{voicePage ? 'Monitor edits privately before applying them.' : 'These controls apply to your voice before it mixes with clips.'}</p></div>
-      <label className="monitor-output">Headphones<select disabled={monitoring || switching} value={destination} onChange={event => setDestination(event.target.value)}>
+      <label className="monitor-output">Headphones<select disabled={monitoring || switching || liveTest} value={destination} onChange={event => setDestination(event.target.value)}>
         <option value="">Select output</option>
         {outputs.map(device => <option value={device.id} key={device.id}>{device.label}</option>)}
       </select></label>
-      <button className="secondary" aria-pressed={monitoring} disabled={switching || (!monitoring && !destination && !demo)} onClick={() => void toggleMonitor()}>{monitoring ? 'Stop monitoring' : 'Monitor voice'}</button>
+      <button className="secondary" aria-pressed={monitoring} disabled={switching || (!monitoring && ((!liveTest && !destination && !demo) || (source === 'file' && !fileName)))} onClick={() => void toggleMonitor()}>{testing ? monitoring ? 'Stop test' : liveTest ? 'Send test to cable' : 'Start test' : monitoring ? 'Stop monitoring' : 'Monitor voice'}</button>
       <button className="primary" onClick={() => void apply()} disabled={saving || !dirty}>Apply changes</button>
     </div>
-    {monitoring && <p className="bypass-info" role="status">Private monitor · MicMash chat mic muted. Edits play through your selected output. Apply to save, then stop monitoring to restore chat.</p>}
+    {windows && <section className="mic-profiles test-input" aria-label="Microphone simulation">
+      <label>Monitor source<select aria-label="Monitor source" disabled={monitoring || switching} value={source}
+        onChange={event => { setSource(event.target.value as typeof source); setSendTest(false); setMessage('') }}>
+        <option value="mic">Microphone</option>
+        <option value="tone">Test tone</option>
+        <option value="file">Loop audio file</option>
+      </select></label>
+      {source === 'tone' && <Slider label="Tone pitch" min={50} max={2000} unit="Hz" value={hz} set={setHz} />}
+      {source === 'file' && <>
+        <button className="secondary" disabled={monitoring || switching} onClick={() => void chooseTest()}>Choose audio file</button>
+        <span title={fileName}>{fileName || 'Up to 5 minutes'}</span>
+      </>}
+      {testing && <label>Test output<select aria-label="Test output" disabled={monitoring || switching} value={liveTest ? 'cable' : 'private'} onChange={e => setSendTest(e.target.value === 'cable')}>
+        <option value="private">Headphones only</option>
+        <option value="cable">VB-CABLE · voice chat</option>
+      </select></label>}
+      {testing && <p>{liveTest ? 'Anyone listening to VB-CABLE can hear the test.' : 'Only your selected headphones receive the test.'} The test replaces your microphone until stopped. Adjust effects live. Apply changes saves mic settings without the test source.</p>}
+    </section>}
+    {windows && !testing && !form.passthrough && !monitoring && <p className="bypass-info">Clips only. Enable Mic passthrough in Microphone and apply changes to send your voice. You can monitor privately with passthrough off.</p>}
+    {monitoring && liveTest && <p className="bypass-info" role="status">Test live on VB-CABLE · physical mic muted in MicMash. Stop test to restore the saved route.</p>}
+    {monitoring && !liveTest && <p className="bypass-info" role="status">Private monitor · MicMash chat mic muted. Edits play through your selected output. Apply to save, then stop monitoring to restore chat.</p>}
     <section className="mic-profiles" aria-label="Microphone profiles">
       <label>Mic profiles<select value={profile} onChange={event => {
         setProfile(event.target.value)
@@ -212,7 +251,7 @@ export function Microphone({ voicePage, monitoring, setMonitoring, value, save, 
     </section>}
     {message && <p className="mic-message" role="status">{message}</p>}
     {voicePage && fx.bypass && <p className="bypass-info">Mic filters are bypassed. <button className="secondary" onClick={() => update('bypass', false)}>Enable processing</button></p>}
-    {voicePage ? <><PluginRack slots={fx.rack ?? []} change={rack => update('rack',rack)} demo={demo} /><VoiceEditor demo={demo} rack={fx.rack ?? []} voice={fx.voice ?? neutral} change={(voice, slots) => {
+    {voicePage ? <>{windows ? <WindowsRack slots={fx.rack ?? []} change={rack => update('rack',rack)} /> : <PluginRack slots={fx.rack ?? []} change={rack => update('rack',rack)} demo={demo} />}<VoiceEditor windows={windows} demo={demo} rack={fx.rack ?? []} voice={fx.voice ?? neutral} change={(voice, slots) => {
       update('voice', voice)
       if (slots) update('rack', slots)
     }} /></> : <>

@@ -64,7 +64,8 @@ impl Detector {
         if baseline || self.streams != streams || (!was_idle && self.idle_polls == 2) {
             log::info!(
                 "Discord capture: source={source}, streams={streams:?}, previous={:?}, idle_polls={}, baseline={baseline}, settling={settling}, trigger={joined}",
-                self.streams, self.idle_polls
+                self.streams,
+                self.idle_polls
             );
         }
         self.selection = selection.to_owned();
@@ -105,6 +106,9 @@ impl Detector {
             *self = Self::default();
             return false;
         }
+        #[cfg(windows)]
+        let snapshot = crate::windows_share::discord_state;
+        #[cfg(not(windows))]
         let snapshot = || -> Result<_, String> {
             let sources = audio::list("sources")?;
             let source = sources

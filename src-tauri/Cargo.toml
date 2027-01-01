@@ -26,4 +26,13 @@ signal-hook = "0.4"
 tauri = { version = "=2.13.0", features = ["linux-ksni"] }
 
 [target.'cfg(windows)'.dependencies]
-rodio = { version = "0.22.2", default-features = false, features = ["playback", "wav"] }
+vst3-host = { version = "=0.12.0", default-features = false }
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "wav", "flac", "mp3", "mp4", "vorbis", "symphonia-aiff"] }
+rtrb = "0.3"
+wasapi = "0.28"
+global-hotkey = "0.8"
+windows = { version = "0.62", features = ["Win32_System_Diagnostics_ToolHelp","Win32_Foundation"] }
+nnnoiseless = { version="0.5.2", default-features=false }
+
+[dev-dependencies]
+nnnoiseless = { version="0.5.2", default-features=false }

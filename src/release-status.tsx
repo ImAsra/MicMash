@@ -5,7 +5,7 @@ import { invoke } from './debug'
 import { releases } from './changelog'
 import metadata from '../package.json'
 
-type Result = { status: 'current' | 'unsupported' } | { status: 'available'; version: string; notes?: string | null }
+type Result = { status: 'current' | 'unsupported' | 'unpublished' } | { status: 'available'; version: string; notes?: string | null }
 type State = Result | { status: 'idle' | 'checking' | 'installing' | 'restarting' } | { status: 'failed'; error: string }
 let state: State = { status: 'idle' }
 const listeners = new Set<() => void>()
@@ -44,6 +44,7 @@ function message(result: State) {
     case 'installing': return 'Downloading and installing the signed update…'
     case 'restarting': return 'Restarting MicMash…'
     case 'failed': return result.error
+    case 'unpublished': return 'The latest GitHub release has no Windows x64 installer yet.'
     case 'unsupported': return 'In-app updates require the Linux AppImage.'
     case 'checking': return 'Checking for updates…'
     default: return ''
