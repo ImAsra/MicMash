@@ -271,3 +271,6 @@ dialog:has(#dependency-title) details { margin-top: 16px; }
 .vst-parameters {flex:1 0 100%;max-height:300px;overflow:auto}
 .vst-parameters label {display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:8px 0}
 .vst-parameters summary {cursor:pointer}
+.linux-route {font-size:13px;border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.linux-route summary {cursor:pointer;font-weight:600}
+.linux-route select,.linux-route small {display:block;width:100%;margin:8px 0}

@@ -5,6 +5,8 @@ mod dependencies;
 mod diagnostics;
 #[cfg(any(windows, target_os = "linux"))]
 mod join_sound;
+#[cfg(target_os = "linux")]
+mod linux_route;
 mod meter;
 mod mic;
 mod rack;
@@ -134,6 +136,8 @@ struct Device {
 struct Devices {
     inputs: Vec<Device>,
     outputs: Vec<Device>,
+    #[cfg(target_os = "linux")]
+    routes: Vec<Device>,
 }
 #[derive(Serialize)]
 struct BoardData {
@@ -245,13 +249,24 @@ impl Engine {
                 self.settings.resample_quality,
                 preview.map(|(_, sink)| sink.as_str()),
             )?;
-            Ok::<_, String>(
-                if (preview.is_some() || self.settings.passthrough) && input.is_none() {
-                    "Mic unavailable".to_owned()
-                } else {
-                    status.to_owned()
-                },
-            )
+            let status = if (preview.is_some() || self.settings.passthrough) && input.is_none() {
+                "Mic unavailable"
+            } else {
+                status
+            };
+            #[cfg(target_os = "linux")]
+            match self
+                .mixer
+                .mirror
+                .sync(&self.settings.send_output, &self.settings.output)
+            {
+                Err(e) => return Ok(format!("{status} · Mirror paused: {e}")),
+                Ok(()) if !self.settings.send_output.is_empty() => {
+                    return Ok(format!("{status} · Mirror → {}", self.settings.send_output));
+                }
+                Ok(()) => {}
+            }
+            Ok::<_, String>(status.to_owned())
         })();
         self.route = result.unwrap_or_else(|error| format!("Audio unavailable: {error}"));
     }
@@ -403,6 +418,19 @@ fn devices() -> Result<Devices, String> {
     Ok(Devices {
         inputs: entries("sources")?,
         outputs: entries("sinks")?,
+        #[cfg(target_os = "linux")]
+        routes: audio::list("sinks")?
+            .iter()
+            .filter(|s| linux_route::eligible(s))
+            .map(|s| Device {
+                id: s["name"].as_str().unwrap().into(),
+                label: s["description"]
+                    .as_str()
+                    .or(s["name"].as_str())
+                    .unwrap()
+                    .into(),
+            })
+            .collect(),
     })
 }
 
@@ -506,6 +534,12 @@ fn save_settings(
     if settings.folder != engine.settings.folder && !Path::new(&settings.folder).is_dir() {
         return Err("Choose an existing folder.".to_owned());
     }
+    #[cfg(target_os = "linux")]
+    if settings.send_output != engine.settings.send_output
+        || settings.output != engine.settings.output
+    {
+        linux_route::validate(&settings.send_output, &settings.output)?;
+    }
     if settings.startup != engine.settings.startup {
         configure_startup(settings.startup)?;
     }
@@ -543,6 +577,10 @@ fn save_settings(
         settings.noise,
         settings.effects.bypass
     );
+    #[cfg(target_os = "linux")]
+    if settings.send_output != engine.settings.send_output {
+        engine.mixer.mirror.stop();
+    }
     engine.settings = settings;
     engine.sync_audio();
     let _ = app.emit("audio-route", &engine.route);
@@ -873,7 +911,11 @@ fn play(
         engine.settings.output.clone()
     };
     #[cfg(not(windows))]
-    let destinations = audio::targets(mode, monitor, Some(&output))?;
+    let destinations = audio::targets(
+        mode,
+        monitor,
+        (output != engine.settings.send_output).then_some(output.as_str()),
+    )?;
     #[cfg(windows)]
     let destinations = {
         let output = windows_audio::headphones(&engine.settings.output);

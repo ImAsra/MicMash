@@ -240,6 +240,7 @@ try {
   await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Check for updates").click()')
   assert.ok(await evaluate('document.querySelector("dialog").textContent.includes("In-app updates require the Linux AppImage.")'))
   await evaluate(`window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+    if (cmd === "devices") return {inputs:[],outputs:[],routes:[{id:"spare_sink",label:"Spare sink"}]}
     if (cmd === "check_update") return { status:"available", version:"9.9.9", notes:"## Changes\\n- **New feature**" }
     if (cmd === "install_update") {
       window.installs = (window.installs || 0) + 1
@@ -257,6 +258,12 @@ try {
   assert.equal(await evaluate('window.installs'), 1)
   assert.equal(await evaluate('window.requestedVersion'), '9.9.9')
   assert.ok(await evaluate('document.querySelector("dialog").textContent.includes("Test download failed")'))
+  await evaluate('document.querySelector(".linux-route summary").click()')
+  await evaluate('document.querySelector(".linux-route button").click()')
+  await delay(80)
+  assert.equal(await evaluate('document.querySelector("#mix-route").value'), '')
+  await evaluate('(()=>{const e=document.querySelector("#mix-route");e.value="spare_sink";e.dispatchEvent(new Event("change",{bubbles:true}))})()')
+  assert.equal(await evaluate('document.querySelector("#mix-route").value'),'spare_sink')
   await evaluate('delete window.__TAURI_INTERNALS__')
   await evaluate('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Discord setup guide").click()')
   assert.equal(await evaluate('document.querySelector("#discord-guide-title").textContent'), 'Set up Discord')
@@ -267,6 +274,7 @@ try {
   await evaluate(`(() => {const e=document.querySelector('#startup-window'); e.value='window'; e.dispatchEvent(new Event('change',{bubbles:true}))})()`)
   await evaluate('document.querySelector("dialog .primary").click()')
   await evaluate('document.querySelector(".settings-button").click()')
+  assert.equal(await evaluate('document.querySelector("#mix-route").value'),'spare_sink')
   assert.equal(await evaluate('document.querySelector("#join-clip").value'), '/demo/Bonk.wav')
   assert.equal(await evaluate('document.querySelector("#startup-window").value'), 'window')
   assert.equal(await evaluate('document.querySelector("#automatic-updates").checked'), true)

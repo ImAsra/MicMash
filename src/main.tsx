@@ -33,7 +33,7 @@ function Icon({ name }: { name: IconName }) {
 type Settings = MicSettings & { folder: string; joinClip: string; outputRate: number; resampleQuality: number; output: string; sendOutput: string; monitor: boolean; startup: boolean; startInTray: boolean | null; closeToTray: boolean; volume: number; shortcuts: Bindings; clipVolumes: Record<string, number>; micProfiles: Record<string, MicSettings> }
 type Device = { id: string; label: string }
 type Board = { platform: string; clips: Clip[]; route: string; settings: Settings }
-type Devices = { inputs: Device[]; outputs: Device[] }
+type Devices = { inputs: Device[]; outputs: Device[]; routes?: Device[] }
 type Mode = 'send' | 'preview'
 const initial: Board = { platform: 'linux', clips: [], route: 'Starting audio…', settings: {
   folder: '', joinClip: '', outputRate: 48000, resampleQuality: 4, input: '', output: '', sendOutput: '', passthrough: true, noise: false, monitor: true, startup: false, startInTray: null, closeToTray: true, volume: 100, shortcuts: {}, clipVolumes: {}, micProfiles: {}, effects: defaultEffects,
@@ -126,6 +126,18 @@ function SettingsDialog({ clips, value, close, save, theme, setTheme, windows, o
         </select>
         <small>Plays when Discord starts using the MicMash microphone. Quick reconnects are ignored. A mic test can trigger it too.{windows && ' Requires desktop Discord using your virtual cable. Browser calls cannot be identified reliably.'}</small>
       </>
+      {!windows && <details className="linux-route" open={!!form.sendOutput}>
+        <summary>Manual audio routing</summary>
+        <p>Send a copy of the complete MicMash mix to an existing PipeWire virtual sink. Use its monitor in your recording app. Discord can keep using MicMash.</p>
+        <label htmlFor="mix-route">Additional mix destination</label>
+        <select id="mix-route" value={form.sendOutput || ''} onChange={event=>update('sendOutput',event.target.value)}>
+          <option value="">Off · MicMash microphone only</option>
+          {form.sendOutput && !devices.routes?.some(d=>d.id===form.sendOutput) && <option value={form.sendOutput} disabled>Saved sink unavailable</option>}
+          {devices.routes?.map(d=><option key={d.id} value={d.id} disabled={d.id===form.output}>{d.label}</option>)}
+        </select>
+        <small>Keep this separate from headphones and system playback. Avoid routing the sink back into your mic. Apps listening to the sink can hear the mix.</small>
+        <button type="button" className="secondary" onClick={()=>void invoke<Devices>('devices').then(setDevices).catch(e=>setError(String(e)))}>Refresh devices</button>
+      </details>}
       <label htmlFor="output">Headphones</label>
       <select id="output" value={form.output} onChange={event => update('output', event.target.value)}>{options(windows ? devices.outputs.filter(d => !isCable(d)) : devices.outputs, form.output)}</select>
       {windows && <>
