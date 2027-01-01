@@ -14,7 +14,10 @@ Uninstall through Installed apps. WebView2 and pre-existing cables are shared
 components and are kept. Personal settings and sound files are kept.
 
 MicMash is GPL-3.0-only. See LICENSE.txt.
-VB-CABLE is separate donationware by VB-Audio. All contributions are welcome.
+VB-CABLE is developed by VB-Audio and distributed as donationware.
+Official website: www.vb-cable.com
+If you find it useful, please support VB-Audio by donating or licensing:
+https://shop.vb-audio.com/en/win-apps/11-vb-cable.html
 https://www.vb-cable.com/ - see VB-CABLE\readme.txt for license terms.
 Microsoft Edge WebView2 Runtime is a separate component licensed by Microsoft.
 
